@@ -13,7 +13,7 @@ test('Card Studio supports phone artwork upload and persists the source image', 
   assert.match(client, /csImageFile/)
   assert.match(client, /readAsDataURL/)
   assert.match(client, /const fields = async \(\) =>/)
-  assert.match(client, /imageData: await readSelectedArtwork\(\)/)
+  assert.match(client, /imageData: \(await readSelectedArtwork\(\)\) \|\| retainedArtworkData/)
   assert.match(client, /api\('preview', await fields\(\)\)/)
   assert.match(dashboard, /imageData/)
   assert.match(dashboard, /8 \* 1024 \* 1024/)
@@ -96,7 +96,7 @@ test('AI completion only requests missing fields and applies them to blank input
 test('manual spawn publishes the saved image with the full card code and claim code', () => {
   assert.match(dashboard, /sendMessage\(jid, \{ image: saved\.rendered_data, caption \}\)/)
   assert.match(dashboard, /Claim with \*\!claim card #\$\{code\}\*/)
-  assert.match(dashboard, /Claim : \$\{claim\} \/ \$\{d\.claimLimit\}/)
+  assert.match(dashboard, /Free to claim · \$\{claim\} \/ \$\{d\.claimLimit\}/)
 })
 test('custom card claims are unique per player and enforce expiry and claim limits', () => {
   assert.match(dashboard, /PRIMARY KEY\(card_id,user_id\)/)
@@ -108,4 +108,31 @@ test('the card customizer preserves the 100-point and 10-star rating scales', ()
   assert.match(dashboard, /percentRating: n\(input\.percentRating, 0, 100/)
   assert.match(dashboard, /starRating: n\(input\.starRating, 0, 10/)
   assert.match(dashboard, /percent_rating: data\.percentRating, star_rating: data\.starRating/)
+})
+
+
+test('Card Studio archive can load and overwrite manual and automatic cards with regenerated artwork', () => {
+  assert.match(dashboard, /card-studio\/load/)
+  assert.match(dashboard, /card-studio\/update/)
+  assert.match(dashboard, /UPDATE axyon_card_studio SET[\s\S]*rendered_data=\$6/)
+  assert.match(dashboard, /UPDATE axyon_card_drops SET[\s\S]*image_data=\$9,artwork_data=\$10/)
+  assert.match(dashboard, /UPDATE axyon_cards SET[\s\S]*image_data=\$12/)
+  assert.match(dashboard, /FOR UPDATE/)
+  assert.match(client, /data-edit-card/)
+})
+
+test('spawned card AI fill never requests prices and captions mark claims free', () => {
+  assert.match(dashboard, /Cards are FREE TO CLAIM; never include prices/)
+  assert.match(dashboard, /Free to claim/)
+  assert.match(store, /const coinCost = 0/)
+  assert.match(store, /const zenCost = 0/)
+})
+
+
+test('Card Studio archive includes every automatic drop without loading binary artwork into the list', () => {
+  assert.match(store, /async function cardDropArchive\s*\(\)/)
+  assert.match(store, /SELECT id,claim_code,name,series,claimed_by,created_at,expires_at[\s\S]*FROM axyon_card_drops ORDER BY created_at DESC,id DESC/)
+  assert.match(dashboard, /cardStore\.cardDropArchive\(\)/)
+  assert.match(dashboard, /FROM axyon_card_studio ORDER BY id DESC`/)
+  assert.doesNotMatch(dashboard, /sort\(\(a, b\) => new Date\(b\.created_at\)[\s\S]*slice\(0, 100\)/)
 })

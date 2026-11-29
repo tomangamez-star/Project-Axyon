@@ -43,10 +43,20 @@ test('guild command is registered in the social section and exposes the manageme
   }
 })
 
-test('guild creation is owner-only', async () => {
+test('registered players can create guilds without owner review and become their first leader', async () => {
   const { command, sent, sock } = harness()
-  await command.handler(sock, {}, context(), ['create', 'Test', '|', 'TEST'], {})
-  assert.match(sent[0].text, /AXYON OWNER ONLY/)
+  let created = null
+  await withStubs({
+    player: async userId => ({ userId, name: 'Hunter' }),
+    createGuild: async input => { created = input; return { ok: true, guild: { id: 8, name: input.name, tag: input.tag } } },
+    log: async () => true
+  }, async () => {
+    await command.handler(sock, {}, context(), ['create', 'Test', '|', 'TEST'], {})
+  })
+  assert.equal(created.leaderId, '2348000000001')
+  assert.equal(created.createdBy, '2348000000001')
+  assert.match(sent[0].text, /GUILD CREATED/)
+  assert.doesNotMatch(sent[0].text, /OWNER ONLY/)
 })
 
 test('players can submit guild suggestions without owner privileges', async () => {

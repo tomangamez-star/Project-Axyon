@@ -107,3 +107,23 @@ test('upgraded Old Gen renderer embeds the full card combat schema in a 700x900 
   assert.equal(metadata.height, 900)
   assert.equal(metadata.format, 'png')
 })
+
+
+test('automatic card builds use character-specific canonical kits instead of unrelated random abilities', () => {
+  const jinwoo = spawn.buildCard({ name: 'Sung Jinwoo (Shadow Monarch)', series: 'Solo Leveling' }, 5)
+  assert.ok(['Demon King’s Daggers', 'Knight Killer'].includes(jinwoo.weapon))
+  assert.ok(['Shadow Extraction', 'Arise', 'Shadow Exchange'].includes(jinwoo.ability))
+  assert.ok(jinwoo.damage > 0 && jinwoo.ability_damage > jinwoo.damage)
+  const unknown = spawn.buildCard({ name: 'Unknown Hero', series: 'Unknown Series' }, 3)
+  assert.equal(unknown.ability, 'Unknown Hero — Signature Technique')
+  assert.equal(unknown.weapon, 'Signature weapon / technique')
+})
+
+test('automatic card spawn edits one progress message through the forge stages', () => {
+  const fs = require('node:fs')
+  const source = fs.readFileSync(require.resolve('../src/card-spawn'), 'utf8')
+  assert.match(source, /const progressMessages = new Map\(\)/)
+  assert.match(source, /\{ edit: key \}/)
+  for (const stage of ['Identifying', 'canonical weapon and abilities', 'Artwork found', 'Rendering the artwork']) assert.ok(source.includes(stage))
+  assert.match(source, /Claim: \*FREE\*/)
+})

@@ -194,13 +194,20 @@ test('!end without confirm asks first and does not clear the battle', async () =
   let cleared = false
   const originalGet = store.getBattle
   const originalSet = store.setBattle
+  const originalParty = store.partyForUser
+  const originalDuel = store.activeDuelForUser
+  const originalRooms = store.roomsFor
   store.getBattle = async () => ({ enemy: { name: 'Gate Warden' }, playerHp: 40 })
+  store.partyForUser = async () => null
+  store.activeDuelForUser = async () => null
+  store.roomsFor = async () => []
   store.setBattle = async () => { cleared = true }
   try {
     await c.BY_NAME.get('end').handler(sock, {}, ctx(), [], {})
-    assert.match(sock.last(), /END ENCOUNTER/)
+    assert.match(sock.last(), /END ACTIVE AXYON ACTIVITIES/)
+    assert.match(sock.last(), /Gate Warden/)
     assert.equal(cleared, false, 'battle must survive an unconfirmed !end')
-  } finally { store.getBattle = originalGet; store.setBattle = originalSet }
+  } finally { store.getBattle = originalGet; store.setBattle = originalSet; store.partyForUser = originalParty; store.activeDuelForUser = originalDuel; store.roomsFor = originalRooms }
 })
 
 test('!end confirm clears the battle and grants no rewards', async () => {
@@ -211,10 +218,16 @@ test('!end confirm clears the battle and grants no rewards', async () => {
   let saved = null
   const originalGet = store.getBattle
   const originalSet = store.setBattle
+  const originalParty = store.partyForUser
+  const originalDuel = store.activeDuelForUser
+  const originalRooms = store.roomsFor
   const originalPlayer = store.player
   const originalSave = store.savePlayer
   const originalLog = store.log
   store.getBattle = async () => ({ enemy: { name: 'Gate Warden' }, playerHp: 40, energy: 10 })
+  store.partyForUser = async () => null
+  store.activeDuelForUser = async () => null
+  store.roomsFor = async () => []
   store.setBattle = async () => { cleared = true }
   store.player = async () => ({ userId: '111', hp: 40, maxHp: 100, powerEnergy: 10, maxPowerEnergy: 50, battlesSinceRest: 1 })
   store.savePlayer = async p => { saved = p }
@@ -222,12 +235,13 @@ test('!end confirm clears the battle and grants no rewards', async () => {
   try {
     await c.BY_NAME.get('end').handler(sock, {}, ctx(), ['confirm'], {})
     assert.equal(cleared, true, 'confirmed !end must clear the battle')
-    assert.match(sock.last(), /ENCOUNTER ENDED/)
-    assert.match(sock.last(), /No rewards/)
+    assert.match(sock.last(), /ACTIVITY ENDED/)
+    assert.match(sock.last(), /No completion rewards/)
     assert.equal(saved.battlesSinceRest, 1, 'ending must not advance the rest counter')
     assert.equal(saved.xp, undefined, 'ending must not award XP')
   } finally {
     store.getBattle = originalGet; store.setBattle = originalSet
+    store.partyForUser = originalParty; store.activeDuelForUser = originalDuel; store.roomsFor = originalRooms
     store.player = originalPlayer; store.savePlayer = originalSave; store.log = originalLog
   }
 })
@@ -236,12 +250,43 @@ test('!end with no active battle says so', async () => {
   const a = createAxyon({})
   const c = createCommands({ axyon: a })
   const sock = fakeSock()
-  const original = store.getBattle
+  const originals = { getBattle: store.getBattle, partyForUser: store.partyForUser, activeDuelForUser: store.activeDuelForUser, roomsFor: store.roomsFor }
   store.getBattle = async () => null
+  store.partyForUser = async () => null
+  store.activeDuelForUser = async () => null
+  store.roomsFor = async () => []
   try {
     await c.BY_NAME.get('end').handler(sock, {}, ctx(), ['confirm'], {})
-    assert.match(sock.last(), /no active solo encounter/i)
-  } finally { store.getBattle = original }
+    assert.match(sock.last(), /no active AXYON encounter/i)
+  } finally { Object.assign(store, originals) }
+})
+
+
+test('!end confirm retreats from an active party and duel independently', async () => {
+  const a = createAxyon({})
+  const calls = []
+  a.battleAct = async (_s, _m, _ctx, action) => { calls.push(`party:${action}`); return true }
+  a.duelAct = async (_s, _m, _ctx, action) => { calls.push(`duel:${action}`); return true }
+  const c = createCommands({ axyon: a })
+  const sock = fakeSock()
+  const originals = {
+    getBattle: store.getBattle, partyForUser: store.partyForUser,
+    activeDuelForUser: store.activeDuelForUser, roomsFor: store.roomsFor, mutateParty: store.mutateParty,
+    player: store.player, log: store.log
+  }
+  store.getBattle = async () => null
+  store.partyForUser = async () => ({ id: 4, status: 'battling', members: ['111'], invited: [], ready: [], state: { floorBattle: {} }, leader: '111' })
+  store.mutateParty = async (_id, mutate) => mutate({ id: 4, status: 'battling', members: ['111'], invited: [], ready: [], state: { floorBattle: {} } })
+  store.activeDuelForUser = async () => ({ id: 9, status: 'active' })
+  store.roomsFor = async () => []
+  store.player = async () => ({ battlesSinceRest: 0 })
+  store.log = async () => true
+  try {
+    await c.BY_NAME.get('end').handler(sock, {}, ctx(), ['confirm'], {})
+    assert.deepEqual(calls, ['party:retreat', 'duel:retreat'])
+    assert.match(sock.last(), /Left active party battle/)
+    assert.match(sock.last(), /Retreated from active duel/)
+  } finally { Object.assign(store, originals) }
 })
 
 /* ---------------------------------------------------------------- !system */
@@ -314,3 +359,5 @@ test('repair cost is proportional to the missing durability', () => {
   assert.equal(Math.ceil(perPoint * 4), 4000, 'four missing points cost 4,000 Zen')
   assert.equal(Math.ceil(perPoint * 10), 10000, 'a full repair costs the full price')
 })
+
+

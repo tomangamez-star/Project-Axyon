@@ -24,6 +24,6 @@ test('the HP migration recalculates max HP and clamps current HP without rewriti
 })
 
 test('player saves persist new stats alongside the original combat progression', () => {
-  assert.match(source, /atk=\$11,def=\$12,spd=\$13/)
-  assert.match(source, /str=\$30,per=\$31,sta=\$32,vit=\$33,fatigue=\$34/)
+  assert.match(source, /atk=\$12,def=\$13,spd=\$14/)
+  assert.match(source, /str=\$31,per=\$32,sta=\$33,vit=\$34,fatigue=\$35/)
 })

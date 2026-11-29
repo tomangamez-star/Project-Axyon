@@ -84,3 +84,24 @@ test('combo catalogue output uses actual line breaks, not escaped backslash-n te
     store.combos = originalCombos
   }
 })
+
+
+test('Soul Drain Quickstrike restores full base power with a higher energy and fatigue trade-off', () => {
+  const combo = combos.get('soul_drain_attack')
+  assert.equal(combo.powerMultiplier, 1)
+  assert.equal(combo.attackMultiplier, 1)
+  assert.equal(combo.energyCost, 34)
+  assert.equal(combo.fatigueCost, 'power_heavy')
+})
+
+test('equipped card abilities add power-fusion damage and expired cards add nothing', () => {
+  const { equippedComboPowerBonus } = require('../src/axyon-rpg')
+  const combo = combos.get('soul_drain_attack')
+  const cards = [
+    { equipped_slot: 1, ability_damage: 80 },
+    { equipped_slot: 2, ability_damage: 60 },
+    { equipped_slot: 2, ability_damage: 999, expires_at: new Date(0).toISOString() }
+  ]
+  assert.equal(equippedComboPowerBonus(cards, combo), 70)
+  assert.equal(equippedComboPowerBonus(cards, combos.get('attack_dodge')), 0)
+})
