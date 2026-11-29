@@ -144,6 +144,7 @@ async function ensureSchema () {
       level INT NOT NULL DEFAULT 1,
       grade INT NOT NULL DEFAULT 1,
       xp INT NOT NULL DEFAULT 0,
+      xp_total BIGINT NOT NULL DEFAULT 0,
       zen BIGINT NOT NULL DEFAULT 0,
       coins BIGINT NOT NULL DEFAULT 0,
       hp INT NOT NULL DEFAULT 100,
@@ -185,6 +186,11 @@ async function ensureSchema () {
     );
     CREATE INDEX IF NOT EXISTS axyon_player_identity_aliases_player ON axyon_player_identity_aliases(player_user_id);
 
+    ALTER TABLE axyon_players ADD COLUMN IF NOT EXISTS xp_total BIGINT NOT NULL DEFAULT 0;
+    -- Backfill lifetime XP once for existing hunters using the current level curve.
+    UPDATE axyon_players SET xp_total =
+      (100 * GREATEST(level - 1, 0) + 25 * GREATEST(level - 1, 0) * GREATEST(level, 0) + GREATEST(xp, 0))
+      WHERE xp_total = 0 AND (level > 1 OR xp > 0);
     ALTER TABLE axyon_players ADD COLUMN IF NOT EXISTS battles_since_rest INT NOT NULL DEFAULT 0;
     ALTER TABLE axyon_players ADD COLUMN IF NOT EXISTS training_xp_today INT NOT NULL DEFAULT 0;
     ALTER TABLE axyon_players ADD COLUMN IF NOT EXISTS training_uses_today INT NOT NULL DEFAULT 0;
@@ -290,6 +296,7 @@ async function ensureSchema () {
       rating INT NOT NULL DEFAULT 1,
       image_url TEXT NOT NULL DEFAULT '',
       image_data BYTEA NOT NULL,
+      artwork_data BYTEA,
       renderer TEXT NOT NULL DEFAULT '',
       source_url TEXT NOT NULL DEFAULT '',
       source_artist TEXT NOT NULL DEFAULT '',
@@ -299,6 +306,7 @@ async function ensureSchema () {
       claimed_by TEXT,
       claimed_at TIMESTAMPTZ,
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW());
+    ALTER TABLE axyon_card_drops ADD COLUMN IF NOT EXISTS artwork_data BYTEA;
     ALTER TABLE axyon_card_drops ADD COLUMN IF NOT EXISTS source_artist TEXT NOT NULL DEFAULT '';
     ALTER TABLE axyon_card_drops ADD COLUMN IF NOT EXISTS card_type TEXT NOT NULL DEFAULT 'character';
     ALTER TABLE axyon_card_drops ADD COLUMN IF NOT EXISTS series TEXT NOT NULL DEFAULT '';
@@ -795,6 +803,7 @@ function norm (r) {
     level: Number(r.level),
     grade: Number(r.grade),
     xp: Number(r.xp),
+    xpTotal: Number(r.xp_total ?? 0),
     zen: Number(r.zen),
     coins: Number(r.coins),
     hp: Number(r.hp),
@@ -968,14 +977,14 @@ async function updateFatigue (userId, fatigue, updatedAt = new Date().toISOStrin
 async function savePlayer (p) {
   await ensureSchema()
   const r = await db().query(
-    `UPDATE axyon_players SET name=$2,rank=$3,level=$4,grade=$5,xp=$6,zen=$7,coins=$8,hp=$9,max_hp=$10,
-       atk=$11,def=$12,spd=$13,power_energy=$14,max_power_energy=$15,stage=$16,wins=$17,losses=$18,
-       battles_since_rest=$19,zen_today=$20,xp_today=$21,training_xp_today=$22,training_uses_today=$23,
-       day_key=$24,class=$25,class_moves_used=$26,heal_uses=$27,card_uses=$28,last_daily=$29,
-       str=$30,per=$31,sta=$32,vit=$33,fatigue=$34,fatigue_updated_at=COALESCE($35::timestamptz,NOW()),
-       max_mp=$36,mp=$37,updated_at=NOW()
+    `UPDATE axyon_players SET name=$2,rank=$3,level=$4,grade=$5,xp=$6,xp_total=$7,zen=$8,coins=$9,hp=$10,max_hp=$11,
+       atk=$12,def=$13,spd=$14,power_energy=$15,max_power_energy=$16,stage=$17,wins=$18,losses=$19,
+       battles_since_rest=$20,zen_today=$21,xp_today=$22,training_xp_today=$23,training_uses_today=$24,
+       day_key=$25,class=$26,class_moves_used=$27,heal_uses=$28,card_uses=$29,last_daily=$30,
+       str=$31,per=$32,sta=$33,vit=$34,fatigue=$35,fatigue_updated_at=COALESCE($36::timestamptz,NOW()),
+       max_mp=$37,mp=$38,updated_at=NOW()
      WHERE user_id=$1 RETURNING *`,
-    [p.userId, p.name, p.rank, p.level, p.grade, p.xp, p.zen, p.coins,
+    [p.userId, p.name, p.rank, p.level, p.grade, p.xp, Math.max(0, Math.floor(Number(p.xpTotal) || 0)), p.zen, p.coins,
       Math.max(0, Math.min(maxHpForLevel(p.level), Math.floor(Number(p.hp) || 0))),
       maxHpForLevel(p.level),
       p.atk, p.def, p.spd, p.powerEnergy, p.maxPowerEnergy, p.stage, p.wins, p.losses,
@@ -998,7 +1007,7 @@ function rollDay (p) {
 async function resetPlayer (userId) {
   await ensureSchema()
   const r = await db().query(
-    `UPDATE axyon_players SET rank='E',level=1,grade=1,xp=0,zen=0,coins=0,hp=$2,max_hp=$2,atk=$3,def=$4,spd=$5,
+    `UPDATE axyon_players SET rank='E',level=1,grade=1,xp=0,xp_total=0,zen=0,coins=0,hp=$2,max_hp=$2,atk=$3,def=$4,spd=$5,
        str=5,per=5,sta=5,vit=5,fatigue=0,fatigue_updated_at=NOW(),
        mp=0,max_mp=0,power_energy=$6,max_power_energy=$6,stage=1,wins=0,losses=0,zen_today=0,xp_today=0,day_key=$7,
        class_moves_used=0,heal_uses=0,card_uses=0,battles_since_rest=0,training_xp_today=0,training_uses_today=0,updated_at=NOW()
@@ -1015,7 +1024,7 @@ async function resetAllPlayers () {
   try {
     await client.query('BEGIN')
     const result = await client.query(
-      `UPDATE axyon_players SET rank='E',level=1,grade=1,xp=0,zen=0,coins=0,
+      `UPDATE axyon_players SET rank='E',level=1,grade=1,xp=0,xp_total=0,zen=0,coins=0,
          hp=$1,max_hp=$1,atk=$2,def=$3,spd=$4,power_energy=$5,max_power_energy=$5,
          mp=0,max_mp=0,str=5,per=5,sta=5,vit=5,fatigue=0,fatigue_updated_at=NOW(),
          stage=1,wins=0,losses=0,zen_today=0,xp_today=0,day_key=$6,
@@ -1090,7 +1099,7 @@ async function trainPlayer (userId, stat, { cost = 250, xp = 5, trainingXpCap = 
     const trainingRoom = Math.max(0, Math.floor(Number(trainingXpCap) || 0) - previousTrainingXp)
     const awardedXp = Math.max(0, Math.min(Math.floor(Number(xp) || 0), trainingRoom))
     const update = await client.query(
-      `UPDATE axyon_players SET ${column}=${column}+1,coins=coins-$2,xp=xp+$6,xp_today=$3,
+      `UPDATE axyon_players SET ${column}=${column}+1,coins=coins-$2,xp=xp+$6,xp_total=xp_total+$6,xp_today=$3,
          fatigue_updated_at=NOW(),
          training_xp_today=$4,training_uses_today=$7,day_key=$5,
          zen_today=CASE WHEN day_key=$5 THEN zen_today ELSE 0 END,
@@ -1352,11 +1361,11 @@ async function claimCard (ownerId, collectionNo) {
 async function createCardDrop (drop) {
   await ensureSchema()
   const r = await db().query(
-    `INSERT INTO axyon_card_drops(claim_code,name,weapon,damage,ability,ability_damage,rating,image_url,image_data,renderer,source_url,source_artist,card_type,series,expires_at)
-     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
+    `INSERT INTO axyon_card_drops(claim_code,name,weapon,damage,ability,ability_damage,rating,image_url,image_data,artwork_data,renderer,source_url,source_artist,card_type,series,expires_at)
+     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
      RETURNING id,claim_code,name,weapon,damage,ability,ability_damage,rating,renderer,source_url,source_artist,card_type,series,expires_at,created_at`,
     [drop.code, drop.name, drop.weapon || '', drop.damage || 0, drop.ability || '', drop.abilityDamage || 0,
-      drop.rating || 1, drop.imageUrl || '', drop.imageData, drop.renderer || '', drop.sourceUrl || '',
+      drop.rating || 1, drop.imageUrl || '', drop.imageData, drop.artworkData || null, drop.renderer || '', drop.sourceUrl || '',
       drop.sourceArtist || '', drop.cardType || 'character', drop.series || '', drop.expiresAt || null]
   )
   return r.rows[0]
@@ -1379,25 +1388,10 @@ async function claimStudioCard (ownerId, rawCode) {
     if (Number(drop.claim_count) >= limit) { await client.query('ROLLBACK'); return { ok: false, reason: 'limit' } }
     const prior = await client.query('SELECT 1 FROM axyon_card_studio_claims WHERE card_id=$1 AND user_id=$2', [drop.id, ownerId])
     if (prior.rows[0]) { await client.query('ROLLBACK'); return { ok: false, reason: 'claimed' } }
-    const coinCost = Math.max(0, Math.floor(Number(data.coin) || 0))
-    const zenCost = Math.max(0, Math.floor(Number(data.zen) || 0))
-    const wallet = playerResult.rows[0]
-    const currentCoins = Number(wallet.coins) || 0
-    const currentZen = Number(wallet.zen) || 0
-    if (currentCoins < coinCost) {
-      await client.query('ROLLBACK')
-      return { ok: false, reason: 'coins', required: coinCost, balance: currentCoins }
-    }
-    if (currentZen < zenCost) {
-      await client.query('ROLLBACK')
-      return { ok: false, reason: 'zen', required: zenCost, balance: currentZen }
-    }
-    if (coinCost || zenCost) {
-      await client.query(
-        'UPDATE axyon_players SET coins=coins-$2,zen=zen-$3,updated_at=NOW() WHERE user_id=$1',
-        [String(ownerId), coinCost, zenCost]
-      )
-    }
+    // Card drops are collectibles: claiming never costs Coins or Zen.
+    // Ignore legacy card_data.coin/zen values so old cards are free too.
+    const coinCost = 0
+    const zenCost = 0
     const slotResult = await client.query('SELECT COALESCE(MAX(slot),0)+1 AS next FROM axyon_cards WHERE owner_id=$1', [ownerId])
     const slot = Number(slotResult.rows[0].next)
     const weapon = (data.weapons || []).map(x => x.name).join(', ')
@@ -1542,6 +1536,14 @@ async function removeCard (ownerId, collectionNo) {
 async function cardDrops () {
   await ensureSchema()
   return (await db().query('SELECT * FROM axyon_card_drops ORDER BY created_at DESC LIMIT 30')).rows
+}
+
+/** Lightweight editor index for every automatic card drop. Binary artwork is
+ * intentionally omitted here; the editor fetches the selected card on demand. */
+async function cardDropArchive () {
+  await ensureSchema()
+  return (await db().query(`SELECT id,claim_code,name,series,claimed_by,created_at,expires_at
+    FROM axyon_card_drops ORDER BY created_at DESC,id DESC`)).rows
 }
 
 async function removeCardDrop (code) {
@@ -2815,6 +2817,7 @@ module.exports = {
   editCard,
   removeCard,
   cardDrops,
+  cardDropArchive,
   removeCardDrop,
   cardSpawnState,
   setLastAutoCardSpawnAt,

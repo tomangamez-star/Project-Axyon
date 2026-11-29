@@ -104,7 +104,9 @@ function applyProgress (p, { xp = 0, zen = 0, coins = 0 } = {}) {
   const beforeGrade = p.grade
   const oldMaxMp = Math.max(0, Number(p.maxMp) || 0)
 
-  p.xp += Math.max(0, Math.floor(xp))
+  const gainedXp = Math.max(0, Math.floor(Number(xp) || 0))
+  p.xp += gainedXp
+  p.xpTotal = Math.max(0, Math.floor(Number(p.xpTotal) || 0)) + gainedXp
   p.zen += Math.max(0, Math.floor(zen))
   p.coins += Math.max(0, Math.floor(coins))
 
@@ -160,6 +162,17 @@ function buildEnemy (stage) {
    * `classes.classDamage()` the player's does.
    */
   return npc.buildNpc(stage)
+}
+
+function equippedComboPowerBonus (cards, combo, now = Date.now()) {
+  if (!combo?.abilityKey) return 0
+  const equipped = Array.isArray(cards) ? cards : [cards]
+  return equipped.reduce((total, card) => {
+    if (!card || (card.expires_at && new Date(card.expires_at).getTime() <= now)) return total
+    const slot = Number(card.equipped_slot)
+    if (slot && ![1, 2].includes(slot)) return total
+    return total + Math.max(0, Math.round((Number(card.ability_damage) || 0) * 0.5))
+  }, 0)
 }
 
 function playerHitDetails (p, enemy, mult = 1, bonus = 0) {
@@ -956,7 +969,7 @@ function createAxyon ({ economy, logger, sendButtons } = {}) {
     const actorId = String(ctx.userId)
     if (battle.storyPending) return send(sock, ctx.jid, m, `📖 The party story decision is still pending. Party Leader *${(await store.player(party.leader))?.name || party.leader}* must choose with *${ctx.prefix}choice 1-4* before combat begins.`)
     const order = Array.isArray(battle.turnOrder) ? battle.turnOrder : (battle.memberIds || [])
-    if (String(order[Number(battle.turnIndex) || 0] || '') !== actorId) {
+    if (action !== 'retreat' && String(order[Number(battle.turnIndex) || 0] || '') !== actorId) {
       const waitingFor = order[Number(battle.turnIndex) || 0]
       const next = waitingFor ? await store.player(waitingFor) : null
       return send(sock, ctx.jid, m, `⌛ It is *${next?.name || waitingFor || 'another party member'}*'s turn.`)
@@ -969,6 +982,7 @@ function createAxyon ({ economy, logger, sendButtons } = {}) {
     let card = null
     let weaponBonus = 0
     let weaponName = ''
+    let comboCardPowerBonus = 0
     let power = null
     let combo = null
     let classMove = null
@@ -993,6 +1007,11 @@ function createAxyon ({ economy, logger, sendButtons } = {}) {
     } else if (action === 'combo') {
       combo = comboCatalog.get(moveName)
       if (!combo) return send(sock, ctx.jid, m, `❌ Unknown combo. See *${ctx.prefix}cc shop*.`)
+      const equipped = await store.equippedCards(actorId)
+      const weapon = equipped.find(entry => Number(entry.equipped_slot) === 1 && (!entry.expires_at || new Date(entry.expires_at).getTime() > Date.now()))
+      weaponBonus = Number(weapon?.damage) || 0
+      weaponName = weapon?.name || ''
+      comboCardPowerBonus = equippedComboPowerBonus(equipped, combo)
       if (!(await store.hasCombo(actorId, combo.key))) return send(sock, ctx.jid, m, `🔒 *${combo.name}* is not unlocked for you.`)
       if (combo.abilityKey && (await store.inventoryQty(actorId, combo.abilityKey)) < 1) return send(sock, ctx.jid, m, `🔒 You must own *${items.get(combo.abilityKey)?.name || combo.abilityKey}*.`)
       const ability = combo.abilityKey ? items.get(combo.abilityKey) : null
@@ -1023,7 +1042,7 @@ function createAxyon ({ economy, logger, sendButtons } = {}) {
       if (current.status !== 'battling' || !currentBattle.players) { mutationError = 'The party battle has already ended.'; return null }
       const currentOrder = currentBattle.turnOrder || currentBattle.memberIds || []
       const currentActor = String(currentOrder[Number(currentBattle.turnIndex) || 0] || '')
-      if (currentActor !== actorId) { mutationError = 'The turn changed before your action was accepted.'; return null }
+      if (action !== 'retreat' && currentActor !== actorId) { mutationError = 'The turn changed before your action was accepted.'; return null }
       const playerState = { ...(currentBattle.players[actorId] || {}) }
       if (Number(playerState.hp) <= 0 || (currentBattle.retreats || []).includes(actorId)) { mutationError = 'You are no longer active in this encounter.'; return null }
       let dealt = 0
@@ -1085,7 +1104,7 @@ function createAxyon ({ economy, logger, sendButtons } = {}) {
         playerState.energy -= energyCost
         playerState.mp -= mpCost
         if (effect.damage) {
-          const powerDamage = Math.max(0, Math.round(Number(effect.damage) * Number(combo.powerMultiplier ?? 1)))
+          const powerDamage = Math.max(0, Math.round(Number(effect.damage) * Number(combo.powerMultiplier ?? 1))) + comboCardPowerBonus
           dealt += powerDamage
           if (effect.lifesteal) playerState.hp = Math.min(playerState.maxHp, playerState.hp + combatMechanics.enhancedHealing(actor, powerDamage))
         }
@@ -1468,6 +1487,7 @@ function createAxyon ({ economy, logger, sendButtons } = {}) {
       const equipped = await store.equippedCards(ctx.userId)
       const weaponCard = equipped.find(c => Number(c.equipped_slot) === 1)
       const baseBonus = weaponCard && (!weaponCard.expires_at || new Date(weaponCard.expires_at).getTime() > Date.now()) ? Number(weaponCard.damage) || 0 : 0
+      const cardPowerBonus = equippedComboPowerBonus(equipped, selectedCombo)
       const powerEntry = selectedCombo.abilityKey ? items.get(selectedCombo.abilityKey) : null
       const effect = powerEntry?.effect || {}
       const energyCost = Math.max(0, Number(selectedCombo.energyCost) || 0)
@@ -1475,7 +1495,7 @@ function createAxyon ({ economy, logger, sendButtons } = {}) {
       const mpCost = powerEntry ? Math.ceil((Number(powerEntry.mpCost) || 0) * Number(selectedCombo.powerMultiplier ?? 1)) : 0
       b.mp = Math.max(0, Number(b.mp ?? p.mp) - mpCost)
       const parts = []
-      const powerDamage = effect.damage ? Math.max(0, Math.round(Number(effect.damage) * Number(selectedCombo.powerMultiplier ?? 1))) : 0
+      const powerDamage = (effect.damage ? Math.max(0, Math.round(Number(effect.damage) * Number(selectedCombo.powerMultiplier ?? 1))) : 0) + cardPowerBonus
       if (powerDamage > 0) {
         dealt += powerDamage
         parts.push(`${powerEntry.name} ${powerDamage}`)
@@ -1647,10 +1667,11 @@ function createAxyon ({ economy, logger, sendButtons } = {}) {
     let classSpend = null
     let classMastery = 0
     let weaponCard = null
+    let equippedForTurn = []
 
     if (action === 'attack' || action === 'heavy' || action === 'combo') {
-      const equipped = await store.equippedCards(actorId)
-      weaponCard = equipped.find(c => Number(c.equipped_slot) === 1) || null
+      equippedForTurn = await store.equippedCards(actorId)
+      weaponCard = equippedForTurn.find(c => Number(c.equipped_slot) === 1) || null
     }
 
     if (action === 'card') {
@@ -1812,7 +1833,7 @@ function createAxyon ({ economy, logger, sendButtons } = {}) {
         if (currentMp < mpCost) { mutationError = `This combo costs ${mpCost} MP. You have ${currentMp}.`; return null }
         state.mp[actorId] = currentMp - mpCost
         if (effect.damage) {
-          const powerDamage = Math.max(0, Math.round(Number(effect.damage) * Number(combo.powerMultiplier ?? 1)))
+          const powerDamage = Math.max(0, Math.round(Number(effect.damage) * Number(combo.powerMultiplier ?? 1))) + equippedComboPowerBonus(equippedForTurn, combo)
           damage += powerDamage
           parts.push(`${ability.name} ${powerDamage}`)
           if (effect.lifesteal) {
@@ -2474,16 +2495,16 @@ function createAxyon ({ economy, logger, sendButtons } = {}) {
     WATERMARK, CLASSES, CLASS_MOVES, MODES, COMMANDS, SECTIONS,
     queueDepth, sendLatency, cleanCaches,
     cmd, send, buttons, tapButtons, withVisual,
-    arise, profile, listStages, beginBattle, battleAct, battleInfo, rest, train, finishBattle, battleButtons,
+    arise, profile, listStages, beginBattle, battleAct, duelAct, battleInfo, rest, train, finishBattle, battleButtons,
     classSheet,
     cardPanel, cardDetail, equipCard, unequipCard, cardSlots, cardAbilities, claimCard, claimDrop, beginDuel, answerDuel, daily, zenWallet, play,
     helpPage, helpAll, helpButtons, helpCommand,
-    applyProgress, powerEnergyForRank, buildEnemy, profileCard, battleCard, battleInfoCard
+    applyProgress, powerEnergyForRank, buildEnemy, profileCard, battleCard, battleInfoCard, equippedComboPowerBonus
   }
 }
 
 module.exports = {
   createAxyon, applyProgress, buildEnemy, playerHit, enemyHit,
-  powerEnergyForRank, profileCard, battleCard, battleInfoCard, combatMechanics,
+  powerEnergyForRank, profileCard, battleCard, battleInfoCard, combatMechanics, equippedComboPowerBonus,
   CLASSES, CLASS_MOVES, MODES, WATERMARK
 }

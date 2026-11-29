@@ -347,7 +347,7 @@ function createDashboard ({ sessions, database, lease, logger }) {
       name, version: clean(input.version, 100), arc: clean(input.arc, 100), cardType: clean(input.cardType || 'character', 20).toLowerCase() === 'weapon' ? 'weapon' : 'character',
       renderer: ['old-gen', 'ai-custom'].includes(String(input.renderer || 'old-gen')) ? String(input.renderer || 'old-gen') : 'old-gen',
       rarity: n(input.rarity, 1, 6, 3), percentRating: n(input.percentRating, 0, 100, 50), starRating: n(input.starRating, 0, 10, 5),
-      baseDamage: n(input.baseDamage, 0, 100000), abilities, weapons, coin: n(input.coin, 0, 100000000), zen: n(input.zen, 0, 100000000),
+      baseDamage: n(input.baseDamage, 0, 100000), abilities, weapons, coin: 0, zen: 0,
       claimLimit: n(input.claimLimit, 1, 100000, 30), expiresAt: expiresAt ? expiresAt.toISOString() : null, imageUrl, imageData: imageData ? imageData.toString('base64') : null
     }
   }
@@ -370,7 +370,7 @@ function createDashboard ({ sessions, database, lease, logger }) {
     const date = d.expiresAt ? new Date(d.expiresAt).toISOString().slice(0, 10) : 'Never'
     const abilities = d.abilities.length ? d.abilities.map(x => `${x.name} : ${x.damage}`).join('\n') : '—'
     const weapons = d.weapons.length ? d.weapons.map(x => `${x.name} : ${x.damage}`).join('\n') : '—'
-    return ['*AXYN CORE - Lil Clutch & Montai*','*CARD CODE*','',`Name : ${d.name}`,`Version : ${d.version || '—'}`,`Arc : ${d.arc || '—'}`,`Ability : ${d.abilities.map(x => x.name).join(' , ') || '—'}`,`Weapon : ${d.weapons.map(x => x.name).join(' , ') || '—'}`,'','*Ability damage*',abilities,'','*Weapon damage*',weapons,'',`Rating : ${d.percentRating}/100`,`Star Rating : ${d.starRating}/10`,'*Price*',`Coin : ${d.coin}`,`Zen : ${d.zen}`,'',`Claim : ${claim} / ${d.claimLimit}`,`Expires date : ${date}`].join('\n')
+    return ['*AXYN CORE - Lil Clutch & Montai*','*CARD CODE*','',`Name : ${d.name}`,`Version : ${d.version || '—'}`,`Arc : ${d.arc || '—'}`,`Ability : ${d.abilities.map(x => x.name).join(' , ') || '—'}`,`Weapon : ${d.weapons.map(x => x.name).join(' , ') || '—'}`,'','*Ability damage*',abilities,'','*Weapon damage*',weapons,'',`Rating : ${d.percentRating}/100`,`Star Rating : ${d.starRating}/10`,'*Claim*',`Free to claim · ${claim} / ${d.claimLimit}`,`Expires date : ${date}`].join('\n')
   }
 
   async function handle (req, res) {
@@ -551,7 +551,7 @@ function createDashboard ({ sessions, database, lease, logger }) {
         if (req.method === 'POST' && url.pathname === '/dashboard/api/card-studio/complete') {
           const input = await body(req, 12 * 1024 * 1024)
           const fields = input.fields || {}
-          const missing = ['name','version','arc','baseDamage','abilities','weapons','coin','zen','percentRating','starRating','rarity'].filter(k => fields[k] == null || fields[k] === '' || (Array.isArray(fields[k]) && !fields[k].length))
+          const missing = ['name','version','arc','baseDamage','abilities','weapons','percentRating','starRating','rarity'].filter(k => fields[k] == null || fields[k] === '' || (Array.isArray(fields[k]) && !fields[k].length))
           if (!missing.length) { json(res, 200, { ok: true, fields: {} }); return true }
           if (!String(fields.name || '').trim()) { json(res, 400, { ok:false, error:'Enter the character name first so Axyon can look up the correct character.' }); return true }
 
@@ -569,7 +569,7 @@ function createDashboard ({ sessions, database, lease, logger }) {
                 fields.arc ? `Arc: ${fields.arc}` : '',
                 `Missing fields to fill: ${missing.join(', ')}`,
                 'Return ONLY a JSON object with those keys. abilities is an array of {name,damage}; weapons is an array of strings.',
-                'Use canonical anime knowledge. Damage, ratings and prices are game-balance estimates, not canon claims.'
+                'Use canonical anime knowledge for abilities and weapons. Damage and ratings are game-balance estimates, not canon claims. Cards are FREE TO CLAIM; never include prices.'
               ].filter(Boolean).join('\n')
               const r = await fetch('https://api.groq.com/openai/v1/chat/completions', {
                 method: 'POST',
@@ -593,7 +593,7 @@ function createDashboard ({ sessions, database, lease, logger }) {
                 const safe = {}
                 for (const key of missing) if (parsed[key] != null && parsed[key] !== '') safe[key] = parsed[key]
                 if (Object.keys(safe).length) {
-                  json(res, 200, { ok: true, fields: safe, source: 'Groq', note: 'Filled by Groq. Damage, ratings and prices are Axyon game-balance estimates.' })
+                  json(res, 200, { ok: true, fields: safe, source: 'Groq', note: 'Filled by Groq. Abilities and weapons should match the character. Cards are free to claim.' })
                   return true
                 }
               }
@@ -637,10 +637,8 @@ function createDashboard ({ sessions, database, lease, logger }) {
           if (missing.includes('baseDamage')) safe.baseDamage = 15 + scale * 5
           if (missing.includes('percentRating')) safe.percentRating = Math.min(99, 55 + scale * 7)
           if (missing.includes('starRating')) safe.starRating = Math.min(10, Math.round((55 + scale * 7) / 10))
-          if (missing.includes('coin')) safe.coin = 500 * scale
-          if (missing.includes('zen')) safe.zen = 5000 * scale
           if (missing.includes('rarity')) safe.rarity = scale
-          json(res, 200, { ok:true, fields:safe, source:'SerpApi character and artwork search', note: artworkUrl ? 'Character details and artwork were found with SerpApi; damage, ratings and prices are Axyon game-balance estimates.' : 'Character details were search-assisted. No suitable artwork URL was found, so choose artwork manually. Damage, ratings and prices are Axyon game-balance estimates.' }); return true
+          json(res, 200, { ok:true, fields:safe, source:'SerpApi character and artwork search', note: artworkUrl ? 'Character details and artwork were found with SerpApi. Cards are free to claim; damage and ratings are game-balance estimates.' : 'Character details were search-assisted. No suitable artwork URL was found, so choose artwork manually. Cards are free to claim.' }); return true
         }
         if (req.method === 'POST' && url.pathname === '/dashboard/api/card-studio/preview') {
           const input = normalizeStudioInput(await body(req, 12 * 1024 * 1024))
@@ -658,8 +656,90 @@ function createDashboard ({ sessions, database, lease, logger }) {
           return true
         }
         if (req.method === 'GET' && url.pathname === '/dashboard/api/card-studio/list') {
-          const rows = await d.query('SELECT id,name,created_at,spawned_at,claim_code,claim_count, (card_data->>\'claimLimit\')::int AS claim_limit FROM axyon_card_studio ORDER BY id DESC LIMIT 50')
-          json(res, 200, { ok: true, cards: rows.rows })
+          const [studio, drops] = await Promise.all([
+            d.query(`SELECT id,name,created_at,spawned_at,claim_code,claim_count,
+              (card_data->>'claimLimit')::int AS claim_limit FROM axyon_card_studio ORDER BY id DESC`),
+            cardStore.cardDropArchive()
+          ])
+          const cards = [
+            ...studio.rows.map(row => ({ ...row, source: 'studio', status: row.spawned_at ? 'Spawned' : 'Saved' })),
+            ...drops.map(row => ({ id: String(row.id), name: row.name, created_at: row.created_at,
+              spawned_at: row.created_at, claim_code: row.claim_code, claim_count: row.claimed_by ? 1 : 0,
+              claim_limit: 1, source: 'drop', status: row.claimed_by ? 'Claimed' : 'Spawned' }))
+          ].sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
+          json(res, 200, { ok: true, cards })
+          return true
+        }
+        if (req.method === 'GET' && url.pathname === '/dashboard/api/card-studio/load') {
+          const id = Number(url.searchParams.get('id'))
+          const source = String(url.searchParams.get('source') || 'studio')
+          if (!Number.isSafeInteger(id) || id < 1 || !['studio', 'drop'].includes(source)) { json(res, 400, {ok:false,error:'Choose a valid card.'}); return true }
+          let fields
+          let sourceArtwork = null
+          if (source === 'studio') {
+            const found = await d.query('SELECT * FROM axyon_card_studio WHERE id=$1', [id])
+            const row = found.rows[0]
+            if (!row) { json(res, 404, {ok:false,error:'Saved card not found.'}); return true }
+            const data = row.card_data || {}
+            sourceArtwork = Buffer.isBuffer(row.image_data) ? row.image_data : Buffer.from(row.image_data || [])
+            fields = { ...data, imageUrl: row.artwork_url || data.imageUrl || '', imageData: null }
+          } else {
+            await cardStore.cardDrops() // ensures the AXYON card schema/migrations are ready
+            const found = await d.query('SELECT * FROM axyon_card_drops WHERE id=$1', [id])
+            const row = found.rows[0]
+            if (!row) { json(res, 404, {ok:false,error:'Spawned card not found.'}); return true }
+            sourceArtwork = Buffer.isBuffer(row.artwork_data) ? row.artwork_data : Buffer.from(row.artwork_data || [])
+            const [version, arc] = String(row.series || '').split(' • ')
+            fields = { name: row.name, version: version || '', arc: arc || '', cardType: row.card_type || 'character',
+              renderer: row.renderer || 'old-gen', rarity: row.rating || 1, percentRating: Math.min(100, Number(row.rating || 1) * 15),
+              starRating: Math.min(10, Number(row.rating || 1) + 3), baseDamage: row.damage || 0,
+              abilities: row.ability ? [{name: row.ability, damage: row.ability_damage || 0}] : [],
+              weapons: row.weapon ? [{name: row.weapon, damage: 0}] : [], claimLimit: 1,
+              expiresAt: row.expires_at || null, imageUrl: row.image_url || '' }
+          }
+          if (sourceArtwork?.length) fields.imageData = `data:${imageMime(sourceArtwork) || 'image/png'};base64,${sourceArtwork.toString('base64')}`
+          json(res, 200, {ok:true, source, id, fields})
+          return true
+        }
+        if (req.method === 'POST' && url.pathname === '/dashboard/api/card-studio/update') {
+          const payload = await body(req, 12 * 1024 * 1024)
+          const source = String(payload.source || 'studio')
+          const id = Number(payload.id)
+          if (!Number.isSafeInteger(id) || id < 1 || !['studio', 'drop'].includes(source)) { json(res, 400, {ok:false,error:'Choose a valid existing card.'}); return true }
+          const input = normalizeStudioInput(payload.fields || {})
+          const { art, rendered } = await renderStudioCard(input)
+          const weapon = input.weapons.map(x => x.name).join(', ') || '—'
+          const ability = input.abilities.map(x => x.name).join(', ') || '—'
+          const abilityDamage = input.abilities.reduce((sum, x) => sum + Number(x.damage || 0), 0)
+          const series = [input.version, input.arc].filter(Boolean).join(' • ') || 'AXYON CUSTOM CARD'
+          const imageUrl = input.imageUrl || ''
+          const client = await d.connect()
+          try {
+            await client.query('BEGIN')
+            let claimCode = null
+            if (source === 'studio') {
+              const existing = await client.query('SELECT id,claim_code FROM axyon_card_studio WHERE id=$1 FOR UPDATE', [id])
+              if (!existing.rows[0]) { await client.query('ROLLBACK'); json(res, 404, {ok:false,error:'Saved card not found.'}); return true }
+              claimCode = existing.rows[0].claim_code
+              await client.query(`UPDATE axyon_card_studio SET name=$2,card_data=$3::jsonb,artwork_url=$4,image_data=$5,rendered_data=$6 WHERE id=$1`,
+                [id, JSON.stringify(input), imageUrl, art, rendered.buffer])
+            } else {
+              const existing = await client.query('SELECT id,claim_code FROM axyon_card_drops WHERE id=$1 FOR UPDATE', [id])
+              if (!existing.rows[0]) { await client.query('ROLLBACK'); json(res, 404, {ok:false,error:'Spawned card not found.'}); return true }
+              claimCode = existing.rows[0].claim_code
+              await client.query(`UPDATE axyon_card_drops SET name=$2,weapon=$3,damage=$4,ability=$5,ability_damage=$6,rating=$7,image_url=$8,image_data=$9,artwork_data=$10,renderer=$11,source_url=$8,card_type=$12,series=$13,expires_at=$14 WHERE id=$1`,
+                [id, input.name, weapon, input.baseDamage, ability, abilityDamage, input.rarity, imageUrl, rendered.buffer, art, input.renderer, input.cardType, series, input.expiresAt])
+            }
+            if (claimCode) {
+              await client.query(`UPDATE axyon_cards SET card_type=$2,series=$3,name=$4,weapon=$5,damage=$6,ability=$7,ability_damage=$8,rating=$9,expires_at=$10,image_url=$11,image_data=$12,renderer=$13,source_url=$11
+                WHERE drop_code=$1`, [claimCode, input.cardType, series, input.name, weapon, input.baseDamage, ability, abilityDamage, input.rarity, input.expiresAt, imageUrl, rendered.buffer, input.renderer])
+            }
+            await client.query('COMMIT')
+          } catch (updateError) {
+            await client.query('ROLLBACK').catch(() => {})
+            throw updateError
+          } finally { client.release() }
+          json(res, 200, {ok:true, message:'Existing card updated. Its saved artwork and every claimed copy now use the new render.', preview:rendered.buffer.toString('base64')})
           return true
         }
         if (req.method === 'GET' && url.pathname === '/dashboard/api/card-studio/groups') {

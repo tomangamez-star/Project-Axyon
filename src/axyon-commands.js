@@ -422,30 +422,103 @@ Reason: ${lock.reason}` : ''}`)
   })
 
   /*
-   * !end confirm — abandon your OWN solo encounter.
-   *
-   * Deliberately reward-free: it clears the battle row, restores the HP the
-   * player already had, and does NOT increment the rest counter. It exists so
-   * a player stuck in a battle they cannot win (or started by accident) is not
-   * forced to walk away from the bot.
+   * !end confirm — end the caller's active AXYON activity, not only solo fights.
+   * Shared rooms are closed by their leader; an ordinary participant leaves
+   * without destroying the rest of the party's session.
    */
-  cmd('end', 'battle', '{p}end confirm', 'Abandon your own solo encounter. No rewards, no penalties.', async (s, m, ctx, args = []) => {
+  cmd('end', 'battle', '{p}end [confirm]', 'End your active solo, party, duel or campaign activity.', async (s, m, ctx, args = []) => {
     const phrase = String(args[0] || '').toLowerCase()
-    const b = await store.getBattle(ctx.userId)
-    if (!b) return axyon.send(s, ctx.jid, m, `You have no active solo encounter to end.`)
+    const soloBattle = await store.getBattle(ctx.userId).catch(() => null)
+    const party = await store.partyForUser(ctx.jid, ctx.userId).catch(() => null)
+    const duel = await store.activeDuelForUser(ctx.userId, ctx.jid).catch(() => null)
+    const room = await activeRoomFor(ctx).catch(() => null)
+    const active = []
+    if (soloBattle) active.push(`• Solo encounter: *${soloBattle.enemy?.name || 'Active enemy'}*`)
+    if (party && ['open', 'started', 'battling'].includes(String(party.status))) active.push(`• Party: *${party.status}* (${(party.members || []).length} member(s))`)
+    if (duel) active.push(`• Duel: *${duel.id}*`)
+    if (room) active.push(`• ${room.name || room.mode_id || 'Campaign'} room: *${room.room_key}*`)
+    if (!active.length) return axyon.send(s, ctx.jid, m, 'You have no active AXYON encounter, party, duel or campaign session to end.')
+
     if (phrase !== 'confirm') {
-      return axyon.send(s, ctx.jid, m, `⚠️ *END ENCOUNTER?*\n\nThis abandons your current solo encounter against *${b.enemy?.name || 'the enemy'}*.\nNo rewards. No XP. No penalty.\n\nType *${ctx.prefix}end confirm* to go through with it.`)
+      return axyon.send(s, ctx.jid, m, [
+        `${W}`, '', '⚠️ *END ACTIVE AXYON ACTIVITIES?*', '',
+        ...active, '',
+        'This gives no victory rewards, XP, or rest credit.',
+        'For shared sessions, a leader closes the room; a member only leaves.', '',
+        `Type *${ctx.prefix}end confirm* to continue.`
+      ].join('\n'))
     }
-    const p = await store.player(ctx.userId)
-    if (p) {
-      p.hp = Math.max(0, Math.min(p.maxHp, Number(b.playerHp ?? p.hp)))
-      p.powerEnergy = Math.max(0, Math.min(p.maxPowerEnergy, Number(b.energy ?? p.powerEnergy)))
-      await store.savePlayer(p)
+
+    const ended = []
+    if (soloBattle) {
+      const p = await store.player(ctx.userId)
+      if (p) {
+        p.hp = Math.max(0, Math.min(p.maxHp, Number(soloBattle.playerHp ?? p.hp)))
+        p.powerEnergy = Math.max(0, Math.min(p.maxPowerEnergy, Number(soloBattle.energy ?? p.powerEnergy)))
+        p.mp = Math.max(0, Math.min(p.maxMp, Number(soloBattle.mp ?? p.mp)))
+        await store.savePlayer(p)
+      }
+      await store.setBattle(ctx.userId, null)
+      await store.log(ctx.userId, 'end_solo_encounter', String(soloBattle.enemy?.name || ''), {})
+      ended.push('Solo encounter ended')
     }
-    await store.setBattle(ctx.userId, null)
-    await store.log(ctx.userId, 'end_encounter', String(b.enemy?.name || ''), {})
-    const progress = Math.max(0, Number(p?.battlesSinceRest) || 0)
-    return axyon.send(s, ctx.jid, m, `${W}\n\n🏳️ *ENCOUNTER ENDED*\n\nYou walk away from *${b.enemy?.name || 'the enemy'}*.\nNo rewards were granted.\nRest progress: *${progress}/2* completed battles — ending an encounter does not count.`)
+
+    // The existing retreat handlers already enforce no rewards and preserve
+    // the other party member's/duel opponent's account state.
+    if (party?.status === 'battling' && party.state?.floorBattle) {
+      await axyon.battleAct(s, m, ctx, 'retreat')
+      // Retreat ends this player's participation as well as their turn. The
+      // battle snapshot keeps the retreat marker for rewards/turn rotation,
+      // while removing the player from the party stops !end seeing it again.
+      await store.mutateParty(party.id, current => {
+        const members = (current.members || []).filter(id => String(id) !== String(ctx.userId))
+        const invited = (current.invited || []).filter(id => String(id) !== String(ctx.userId))
+        const ready = (current.ready || []).filter(id => String(id) !== String(ctx.userId))
+        return { ...current, members, invited, ready, status: members.length ? current.status : 'cancelled' }
+      })
+      ended.push('Left active party battle')
+    }
+    if (duel) {
+      await axyon.duelAct(s, m, ctx, 'retreat')
+      ended.push('Retreated from active duel')
+    }
+
+    if (party && ['open', 'started'].includes(String(party.status))) {
+      const isLeader = String(party.leader) === String(ctx.userId)
+      if (isLeader) {
+        await store.updateParty(party.id, party.members || [], 'cancelled', [], [], { ...(party.state || {}), endedBy: String(ctx.userId), endedAt: new Date().toISOString() })
+        ended.push('Closed your party')
+      } else {
+        const members = (party.members || []).filter(id => String(id) !== String(ctx.userId))
+        const invited = (party.invited || []).filter(id => String(id) !== String(ctx.userId))
+        const ready = (party.ready || []).filter(id => String(id) !== String(ctx.userId))
+        await store.updateParty(party.id, members, members.length ? null : 'cancelled', invited, ready, party.state || {})
+        ended.push('Left party')
+      }
+    }
+
+    if (room) {
+      const participants = Array.isArray(room.participants) ? room.participants : []
+      const isLeader = String(room.owner_id) === String(ctx.userId)
+      if (isLeader) {
+        await store.updateRoom(room.room_key, { status: 'cancelled', result: `Ended by ${ctx.userId}` })
+        ended.push('Closed shared campaign room')
+      } else {
+        const remaining = participants.filter(part => String(part.userId) !== String(ctx.userId))
+        await store.updateRoom(room.room_key, { participants: remaining, status: remaining.length ? null : 'cancelled' })
+        ended.push('Left shared campaign room')
+      }
+    }
+
+    const progress = await store.player(ctx.userId).catch(() => null)
+    const restCount = Math.max(0, Number(progress?.battlesSinceRest) || 0)
+    await store.log(ctx.userId, 'end_active_activities', ctx.jid, { ended })
+    return axyon.send(s, ctx.jid, m, [
+      `${W}`, '', '🏳️ *ACTIVITY ENDED*', '',
+      ...ended.map(item => `✅ ${item}`), '',
+      'No completion rewards or XP were granted.',
+      `Rest progress remains *${restCount}/2* completed battles.`
+    ].join('\n'))
   })
 
   /* --------------------------------------------------------------- system */
@@ -1401,7 +1474,7 @@ Accept with *${ctx.prefix}duel accept*.`)
     const target = String(args[1] ?? args[0] ?? '').trim()
     if (/^#?[A-Z0-9]{6}$/i.test(target)) {
       const studio = await store.claimStudioCard(ctx.userId, target).catch(() => null)
-      if (studio?.ok) return axyon.send(s, ctx.jid, m, `🎴 *CARD CLAIMED*\n\n${studio.card.name} · Collection #${studio.slot}\n💰 Paid: ${fmt(studio.paidCoins || 0)} Coins · ${fmt(studio.paidZen || 0)} Zen\nClaims: ${studio.claimed}/${studio.limit}`)
+      if (studio?.ok) return axyon.send(s, ctx.jid, m, `🎴 *CARD CLAIMED*\n\n${studio.card.name} · Collection #${studio.slot}\n✨ Free claim\nClaims: ${studio.claimed}/${studio.limit}`)
       if (studio && studio.reason !== 'not_found') {
         const messages = {
           not_registered:'Use !arise first.', claimed:'You have already claimed this card.',
@@ -2303,7 +2376,7 @@ Start with *${ctx.prefix}guild squad start*.`)
       return invokeLocal('session', s, m, ctx, [sub, ...args.slice(1)], {})
     }
 
-    const ownerOnly = ['create', 'group', 'ungroup', 'leader', 'disband', 'suggestions', 'approve', 'reject'].includes(sub)
+    const ownerOnly = ['group', 'ungroup', 'leader', 'disband', 'suggestions', 'approve', 'reject'].includes(sub)
     if (ownerOnly && !ctx.auth.owner) return axyon.send(s, ctx.jid, m, `${W}\n\n🛡️ *AXYON OWNER ONLY*\n\nOnly the bot owner can perform that guild-management action.`)
 
     if (sub === 'list' || sub === 'browse') {
@@ -2323,11 +2396,14 @@ Start with *${ctx.prefix}guild squad start*.`)
     }
 
     if (sub === 'create') {
+      const player = await store.player(ctx.userId)
+      if (!player) return axyon.send(s, ctx.jid, m, `Use *${ctx.prefix}arise* before creating a guild.`)
       const raw = args.slice(1).join(' ')
       const [name, tagInput, description] = raw.split('|').map(x => String(x || '').trim())
       if (!name) return axyon.send(s, ctx.jid, m, `Usage: *${ctx.prefix}guild create <name> | <tag> | <description>*`)
       const tag = tagInput || name.toUpperCase().replace(/[^A-Z0-9]+/g, '').slice(0, 8)
-      const leaderId = mentionedId(content) || ctx.userId
+      // Any registered hunter may create a guild; the creator is its first leader.
+      const leaderId = ctx.userId
       const result = await store.createGuild({ name, tag, description, leaderId, createdBy: ctx.userId })
       if (!result.ok) return axyon.send(s, ctx.jid, m, `❌ ${result.message}`)
       await store.log(ctx.userId, 'guild_create', String(result.guild.id), { name, tag, leaderId })
@@ -2435,12 +2511,13 @@ Start with *${ctx.prefix}guild squad start*.`)
       `  ◈  *${ctx.prefix}guild info <id|tag>*`, '      View a guild profile',
       `  ◈  *${ctx.prefix}guild members <id|tag>*`, '      Meet its members', '',
       line, '', '*⚔️  MEMBERSHIP*',
+      `  ⟡  *${ctx.prefix}guild create <name> | <tag> | <description>*`,
+      '      Create a guild instantly; you become its first leader',
       `  ⟡  *${ctx.prefix}guild suggest <name> | <tag> | <description>*`,
-      '      Propose a new guild for review',
+      '      Optional: propose a guild for owner review',
       `  ⟡  *${ctx.prefix}guild join <id|tag>*`, '      Join an open guild',
       `  ⟡  *${ctx.prefix}guild leave*`, '      Leave your current guild', '',
       line, '', '*♛  NETWORK ADMINISTRATION*',
-      `  • *${ctx.prefix}guild create <name> | <tag> | <description>*`,
       `  • *${ctx.prefix}guild group <id|tag>*  ·  ${ctx.prefix}guild ungroup <id|tag>`,
       `  • *${ctx.prefix}guild leader <id|tag> @member*`,
       `  • *${ctx.prefix}guild disband <id|tag>*`,
@@ -3569,9 +3646,40 @@ Start with *${ctx.prefix}guild squad start*.`)
   })
 
   /* ------------------------------------------------------- progression views */
+  cmd('xp', 'core', '{p}xp', 'Show level XP progress, lifetime XP and daily gains.', async (s, m, ctx) => {
+    const p = await store.player(ctx.userId)
+    if (!p) return axyon.send(s, ctx.jid, m, `Use *${ctx.prefix}arise* first.`)
+    const need = Math.max(1, Number(store.xpNeed(p.level)) || 1)
+    const current = Math.max(0, Number(p.xp) || 0)
+    const total = Math.max(0, Number(p.xpTotal) || 0)
+    const today = Math.max(0, Number(p.xpToday) || 0)
+    const training = Math.max(0, Number(p.trainingXpToday) || 0)
+    const trainingCap = 25
+    const width = 14
+    const filled = Math.max(0, Math.min(width, Math.floor(current / need * width)))
+    const percent = Math.max(0, Math.min(100, Math.floor(current / need * 100)))
+    const bar = `${'▰'.repeat(filled)}${'▱'.repeat(width - filled)}`
+    const remaining = Math.max(0, need - current)
+    return axyon.send(s, ctx.jid, m, [
+      W, '', '✨ *HUNTER EXPERIENCE*', '',
+      `*${p.name || 'Hunter'}* · ${p.rank || 'E'} Rank`,
+      `LEVEL *${p.level}*`,
+      `［${bar}］ *${percent}%*`,
+      `Current level XP: *${fmt(current)} / ${fmt(need)}*`,
+      `Next level: *${fmt(remaining)} XP remaining*`, '',
+      '┈┈┈ *EXPERIENCE RECORD* ┈┈┈',
+      `🏆 Lifetime XP: *${fmt(total)}*`,
+      `📅 Earned today: *${fmt(today)} XP*`,
+      `⚔️ Battles and other sources: *${fmt(Math.max(0, today - training))} XP*`,
+      `🏋️ Training today: *${fmt(training)} / ${trainingCap} XP*`,
+      `Training allowance left: *${fmt(Math.max(0, trainingCap - training))} XP*`, '',
+      `Keep earning XP through battles, quests and training.`
+    ].join('\n'))
+  })
+
   const progressViews = {
     progression: ['level', 'rank', 'grade', 'class', 'xp', 'zen'],
-    level: ['level'], rank: ['rank'], grade: ['grade'], stats: ['stats'], xp: ['xp'], coins: ['zen']
+    level: ['level'], rank: ['rank'], grade: ['grade'], stats: ['stats'], coins: ['zen']
   }
   for (const name of Object.keys(progressViews)) {
     if (axyon.COMMANDS.some(c => c.name === name)) continue

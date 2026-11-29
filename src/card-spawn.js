@@ -28,8 +28,77 @@ const TIER_WEIGHTS = [
   { tier: 1, weight: 45 }, { tier: 2, weight: 27 }, { tier: 3, weight: 15 },
   { tier: 4, weight: 8 }, { tier: 5, weight: 4 }, { tier: 6, weight: 1 }
 ]
-const WEAPONS = ['Shadow Daggers', 'System Blade', 'Monarch Spear', 'Demon Fang', 'Aether Katana', 'Void Reaper']
-const ABILITIES = ['Shadow Extraction', 'Crimson Break', 'Monarch Pressure', 'Void Step', 'Arcane Burst', 'Eclipse Slash']
+/* Canonical, character-specific kits. Unknown entries deliberately use a neutral
+ * signature slot rather than being assigned an unrelated random anime power. */
+const CHARACTER_KITS = {
+  'sung jinwoo': { weapons: ['Demon King’s Daggers', 'Knight Killer'], abilities: ['Shadow Extraction', 'Arise', 'Shadow Exchange'], scale: 1.2 },
+  'son goku': { weapons: ['Unarmed Combat'], abilities: ['Kamehameha', 'Spirit Bomb', 'Instant Transmission'], scale: 1.15 },
+  'vegeta': { weapons: ['Unarmed Combat'], abilities: ['Galick Gun', 'Final Flash', 'Final Explosion'], scale: 1.15 },
+  'naruto uzumaki': { weapons: ['Unarmed Combat', 'Six Paths Staff'], abilities: ['Rasengan', 'Shadow Clone Jutsu', 'Tailed Beast Rasenshuriken'], scale: 1.1 },
+  'sasuke uchiha': { weapons: ['Kusanagi Sword'], abilities: ['Chidori', 'Amaterasu', 'Susanoo'], scale: 1.1 },
+  'monkey d luffy': { weapons: ['Haki-infused fists'], abilities: ['Gum-Gum Pistol', 'Gear Fifth: Dawn Gatling', 'Conqueror’s Haki'], scale: 1.1 },
+  'roronoa zoro': { weapons: ['Wado Ichimonji', 'Three-Sword Style'], abilities: ['Oni Giri', 'Ashura', 'King of Hell: Three Sword Serpent'], scale: 1.1 },
+  'ichigo kurosaki': { weapons: ['Zangetsu'], abilities: ['Getsuga Tensho', 'Bankai', 'Hollowfication'], scale: 1.1 },
+  'satoru gojo': { weapons: ['Limitless Technique'], abilities: ['Infinity', 'Cursed Technique Lapse: Blue', 'Hollow Purple', 'Unlimited Void'], scale: 1.2 },
+  'megumi fushiguro': { weapons: ['Ten Shadows Technique'], abilities: ['Divine Dogs', 'Nue', 'Max Elephant', 'Chimera Shadow Garden'], scale: 1.0 },
+  'yuji itadori': { weapons: ['Cursed Energy Reinforced Fists'], abilities: ['Divergent Fist', 'Black Flash', 'Shrine'], scale: 1.05 },
+  'power': { weapons: ['Blood Hammer'], abilities: ['Blood Manipulation', 'Blood Spear', 'Thousand Tera Blood Rain'], scale: 1.05 },
+  'denji': { weapons: ['Chainsaw Blades'], abilities: ['Chainsaw Transformation', 'Chainsaw Devil Regeneration', 'Rip-and-Tear'], scale: 1.05 },
+  'makima': { weapons: ['Control Devil Contracts'], abilities: ['Bang', 'Control', 'Remote Punishment'], scale: 1.15 },
+  'rimuru tempest': { weapons: ['Tempest Sword'], abilities: ['Predator', 'Beelzebuth', 'Raphael', '黒炎'], scale: 1.2 },
+  'frieren': { weapons: ['Staff of Frieren'], abilities: ['Zoltraak', 'Defensive Magic', 'Mana Suppression'], scale: 1.0 },
+  'killua zoldyck': { weapons: ['Yo-yos'], abilities: ['Thunderbolt', 'Lightning Palm', 'Godspeed'], scale: 1.05 },
+  'gon freecss': { weapons: ['Unarmed Combat'], abilities: ['Jajanken: Rock', 'Jajanken: Paper', 'Jajanken: Scissors'], scale: 1.05 },
+  'saitama': { weapons: ['Unarmed Combat'], abilities: ['Consecutive Normal Punches', 'Serious Punch', 'Serious Series'], scale: 1.25 },
+  'tanjiro kamado': { weapons: ['Nichirin Blade'], abilities: ['Water Breathing', 'Hinokami Kagura', 'Dance of the Fire God'], scale: 1.0 },
+  'nezuko kamado': { weapons: ['Demon Blood Art'], abilities: ['Exploding Blood', 'Enhanced Regeneration', 'Awakened Demon Form'], scale: 1.0 },
+  'zenitsu agatsuma': { weapons: ['Nichirin Blade'], abilities: ['Thunderclap and Flash', 'Sixfold', 'Godlike Speed'], scale: 1.05 },
+  'eren yeager': { weapons: ['Titan Hardening'], abilities: ['Attack Titan', 'War Hammer Titan', 'Founding Titan'], scale: 1.1 },
+  'mikasa ackerman': { weapons: ['ODM Gear Twin Blades', 'Thunder Spears'], abilities: ['Ackerman Combat', 'ODM Blade Assault', 'Thunder Spear Barrage'], scale: 1.0 },
+  'levi ackerman': { weapons: ['ODM Gear Twin Blades'], abilities: ['Spinning Blade Assault', 'Ackerman Combat', 'Thunder Spear Strike'], scale: 1.1 },
+  'light yagami': { weapons: ['Death Note'], abilities: ['Death Note Judgment', 'Strategic Manipulation', 'Shinigami Eyes'], scale: 0.95 },
+  'ryuk': { weapons: ['Death Note'], abilities: ['Shinigami Sight', 'Death Note Judgment', 'Otherworldly Presence'], scale: 1.05 },
+  'izuku midoriya': { weapons: ['One For All'], abilities: ['Detroit Smash', 'Blackwhip', 'Fa Jin', 'Gearshift'], scale: 1.1 },
+  'katsuki bakugo': { weapons: ['Explosion Quirk'], abilities: ['AP Shot', 'Howitzer Impact', 'Cluster'], scale: 1.05 },
+  'shoto todoroki': { weapons: ['Half-Cold Half-Hot'], abilities: ['Heaven-Piercing Ice Wall', 'Flashfire Fist', 'Phosphor'], scale: 1.05 },
+  'edward elric': { weapons: ['Automail Arm'], abilities: ['Alchemy Transmutation', 'Spear Transmutation', 'Earth Wall'], scale: 1.0 },
+  'roy mustang': { weapons: ['Flame Alchemy Gloves'], abilities: ['Ignition', 'Precision Flame Burst', 'Prominence'], scale: 1.05 },
+  'loid forger': { weapons: ['Suppressed Pistol'], abilities: ['Master Spycraft', 'Close-Quarters Combat', 'Tactical Disguise'], scale: 0.95 },
+  'yor forger': { weapons: ['Stiletto Needles'], abilities: ['Thorn Princess Strike', 'Superhuman Strength', 'Silent Takedown'], scale: 1.0 },
+  'nobara kugisaki': { weapons: ['Straw Doll and Nails', 'Resonance Hammer'], abilities: ['Resonance', 'Hairpin', 'Straw Doll Technique'], scale: 1.0 },
+  'yuta okkotsu': { weapons: ['Katana'], abilities: ['Copy', 'Rika Manifestation', 'Authentic Mutual Love'], scale: 1.15 },
+  'giyu tomioka': { weapons: ['Nichirin Blade'], abilities: ['Water Breathing: Dead Calm', 'Water Surface Slash', 'Eleventh Form'], scale: 1.0 },
+  'kyojuro rengoku': { weapons: ['Nichirin Blade'], abilities: ['Flame Breathing: Ninth Form', 'Rengoku', 'Flame Tiger'], scale: 1.05 },
+  'armin arlert': { weapons: ['ODM Gear', 'Colossal Titan'], abilities: ['Colossal Titan Transformation', 'Steam Burst', 'Strategic Command'], scale: 1.0 },
+  'l lawliet': { weapons: ['Deduction and Investigation'], abilities: ['Deductive Reasoning', 'Psychological Profiling', 'Trap Strategy'], scale: 0.95 },
+  'alphonse elric': { weapons: ['Armored Body'], abilities: ['Alchemy Transmutation', 'Defensive Alchemy', 'Binding Array'], scale: 1.0 },
+  'all might': { weapons: ['One For All'], abilities: ['Detroit Smash', 'United States of Smash', 'Texas Smash'], scale: 1.2 },
+  'tomura shigaraki': { weapons: ['Decay'], abilities: ['Decay', 'Air Cannon', 'All For One Quirks'], scale: 1.15 },
+  'aki hayakawa': { weapons: ['Sword', 'Curse Contract'], abilities: ['Curse Devil Nail', 'Fox Devil', 'Future Devil'], scale: 1.0 },
+  'fern': { weapons: ['Mage Staff'], abilities: ['Zoltraak', 'Rapid Offensive Magic', 'Mana Detection'], scale: 1.0 },
+  'maomao': { weapons: ['Medicine Kit'], abilities: ['Poison Analysis', 'Herbal Medicine', 'Medical Diagnosis'], scale: 0.9 },
+  'marin kitagawa': { weapons: ['Cosplay Craft'], abilities: ['Character Performance', 'Cosplay Craftsmanship', 'Improvisation'], scale: 0.9 },
+  'himmel': { weapons: ['Hero Sword'], abilities: ['Heroic Swordsmanship', 'Heroic Resolve', 'Leadership'], scale: 1.05 },
+  'anos voldigoad': { weapons: ['Venuzdonoa'], abilities: ['Magic Eyes of Destruction', 'Venuzdonoa', 'Source Magic'], scale: 1.25 },
+  'shinra kusakabe': { weapons: ['Ignition Ability'], abilities: ['Rapid', 'Severed Universe', 'Adolla Burst'], scale: 1.1 },
+  'arthur boyle': { weapons: ['Plasma Excalibur'], abilities: ['Excalibur', 'Plasma Blade', 'Knight King'], scale: 1.1 },
+  'senku ishigami': { weapons: ['Science Toolkit'], abilities: ['Scientific Strategy', 'Chemical Engineering', 'Invention'], scale: 0.95 },
+  'koro sensei': { weapons: ['Superhuman Tentacles'], abilities: ['Mach 20 Movement', 'Tentacle Clones', 'Anti-Sensei Techniques'], scale: 1.15 }
+}
+
+function normalizeCharacterName (value) {
+  return String(value || '').toLowerCase().replace(/\([^)]*\)/g, ' ').replace(/[^a-z0-9]+/g, ' ').trim().replace(/\s+/g, ' ')
+}
+
+function characterKit (character) {
+  const name = normalizeCharacterName(character?.name)
+  for (const [key, kit] of Object.entries(CHARACTER_KITS)) {
+    if (name === key || name.startsWith(`${key} `) || key.startsWith(`${name} `)) return kit
+  }
+  // Non-catalogued characters do not receive a random ability belonging to
+  // somebody else. The label stays neutral until a canonical kit is added.
+  return { weapons: ['Signature weapon / technique'], abilities: [`${String(character?.name || 'Character')} — Signature Technique`], scale: 1 }
+}
 
 let timer = null
 let activeSocket = null
@@ -51,6 +120,9 @@ function makeCode () {
 }
 
 const CHARACTER_VARIANTS = [
+  { name: 'Sung Jinwoo (E-Rank Hunter)', series: 'Solo Leveling', searchTerm: 'Sung Jinwoo E rank hunter' },
+  { name: 'Sung Jinwoo (Shadow Monarch)', series: 'Solo Leveling', searchTerm: 'Sung Jinwoo Shadow Monarch' },
+  { name: 'Sung Jinwoo (Monarch of Shadows)', series: 'Solo Leveling', searchTerm: 'Sung Jinwoo Monarch of Shadows' },
   { name: 'Son Goku (Base Form)', series: 'Dragon Ball', searchTerm: 'Son Goku base form' },
   { name: 'Son Goku (Super Saiyan)', series: 'Dragon Ball', searchTerm: 'Super Saiyan Goku' },
   { name: 'Son Goku (Super Saiyan 2)', series: 'Dragon Ball', searchTerm: 'Goku Super Saiyan 2' },
@@ -172,20 +244,22 @@ async function fetchCharacter () {
 async function fetchImage (url) { return artwork.fetchBuffer(url) }
 
 function buildCard (character, tier) {
-  const weapon = WEAPONS[Math.floor(Math.random() * WEAPONS.length)]
-  const ability = ABILITIES[Math.floor(Math.random() * ABILITIES.length)]
+  const kit = characterKit(character)
+  const weapon = kit.weapons[Math.floor(Math.random() * kit.weapons.length)]
+  const ability = kit.abilities[Math.floor(Math.random() * kit.abilities.length)]
+  const scale = Math.max(0.8, Math.min(1.5, Number(kit.scale) || 1))
   return {
     id: character.id,
-    character_id: `anilist-${character.id}`,
+    character_id: `catalog-${normalizeCharacterName(character.name).replace(/\s+/g, '-')}`,
     name: character.name,
     series: character.series || 'Anime Character',
     favorites: character.favorites,
     forced_tier: tier,
     rarity: ['common', 'rare', 'epic', 'legendary', 'mythic', 'godlike'][tier - 1],
     weapon,
-    damage: 8 + tier * 7,
+    damage: Math.round((8 + tier * 7) * scale),
     ability,
-    ability_damage: 12 + tier * 9,
+    ability_damage: Math.round((12 + tier * 9) * scale),
     rating: tier,
     expires_at: CARD_VALIDITY_DAYS > 0 ? new Date(Date.now() + CARD_VALIDITY_DAYS * 86400000).toISOString() : null
   }
@@ -196,7 +270,7 @@ async function enabledGroups () {
 }
 
 async function safeText (sock, jid, text, quoted) {
-  try { await sock.sendMessage(jid, { text }, quoted ? { quoted } : {}) } catch {}
+  try { return await sock.sendMessage(jid, { text }, quoted ? { quoted } : {}) } catch { return null }
 }
 
 async function createAndBroadcast (sock, options = {}) {
@@ -208,16 +282,29 @@ async function createAndBroadcast (sock, options = {}) {
     const destinations = new Map(groups.map(g => [g.group_jid, null]))
     if (options.announceJid) destinations.set(options.announceJid, options.quoted || null)
 
-    const generating = '⌛ *AXYON CARD FORGE*\n\nA new collectible is being generated. The first hunter to claim its code will own it.'
-    for (const [jid, quoted] of destinations) await safeText(sock, jid, generating, quoted)
+    const progressMessages = new Map()
+    const initialProgress = '⌛ *AXYON CARD FORGE*\n\nSelecting a character for the next free collectible…'
+    for (const [jid, quoted] of destinations) {
+      const sent = await safeText(sock, jid, initialProgress, quoted)
+      if (sent?.key) progressMessages.set(jid, sent.key)
+    }
+    const updateProgress = async text => {
+      for (const [jid, key] of progressMessages) {
+        try { await sock.sendMessage(jid, { text }, { edit: key }) } catch { /* progress is best-effort; final card still sends */ }
+      }
+    }
 
     const character = await fetchCharacter()
+    await updateProgress(`🧬 *AXYON CARD FORGE*\n\nIdentifying *${character.name}* and checking their signature techniques…`)
     const tier = rollTier()
     const card = buildCard(character, tier)
+    await updateProgress(`⚔️ *AXYON CARD FORGE*\n\nMatching *${character.name}* with their canonical weapon and abilities…`)
     const art = await artwork.resolveArtwork({ name: character.name, kind: 'character', fallbackUrl: character.imageUrl, series: character.series || 'Anime', searchTerm: character.searchTerm })
     card.series = art.series || character.series || 'Anime'
     const sourceBuffer = art.buffer
+    await updateProgress(`🖼️ *AXYON CARD FORGE*\n\nArtwork found for *${character.name}*. Calculating card stats and damage…`)
     const renderer = renderers[0]
+    await updateProgress(`🛠️ *AXYON CARD FORGE*\n\nRendering the artwork and finalising the free claim card…`)
     if (!renderer.render.available()) throw new Error(`The ${renderer.key} renderer is unavailable. Install sharp and redeploy.`)
     const rendered = await renderer.render.render(card, sourceBuffer)
     if (!rendered?.buffer || !Buffer.isBuffer(rendered.buffer)) throw new Error('The card renderer returned no image.')
@@ -238,6 +325,7 @@ async function createAndBroadcast (sock, options = {}) {
           cardType: 'character',
           imageUrl: art.fileUrl || character.imageUrl,
           imageData: rendered.buffer,
+          artworkData: sourceBuffer,
           renderer: renderer.key,
           sourceUrl: art.sourceUrl || character.imageUrl,
           sourceArtist: art.sourceArtist || '',
@@ -264,11 +352,12 @@ async function createAndBroadcast (sock, options = {}) {
       ...(art.sourceUrl ? [`Source: ${art.sourceUrl}`] : []),
       '',
       `Claim code: *#${created.claim_code}*`,
-      'First successful claim wins globally.',
+      'Claim: *FREE* · First successful claim wins globally.',
       '',
       `Use: *${prefix || globalSettings.prefix || '!'}claim card #CODE*`
     ].join('\n')
 
+    await updateProgress(`✅ *AXYON CARD FORGE*\n\n*${character.name}* is ready. The card image and free claim code are arriving next…`)
     let sent = 0
     for (const [jid] of destinations) {
       try {
@@ -401,9 +490,12 @@ module.exports = {
   CHARACTER_VARIANTS,
   CARD_VALIDITY_DAYS,
   createAndBroadcast,
+  characterKit,
+  CHARACTER_KITS,
   start,
   stop,
   fetchCharacter,
+  buildCard,
   createPlayerCard,
   renderUpdatedArtwork,
   rendererFor,
