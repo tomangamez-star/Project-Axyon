@@ -337,6 +337,13 @@ function createDashboard ({ sessions, database, lease, logger }) {
     const weapons = Array.isArray(input.weapons) ? input.weapons.slice(0, 8).map(x => ({ name: clean(x.name, 80), damage: n(x.damage, 0, 100000) })).filter(x => x.name) : []
     const expiresAt = input.expiresAt ? new Date(input.expiresAt) : null
     if (expiresAt && Number.isNaN(expiresAt.getTime())) throw Object.assign(Error('Invalid expiry date'), { status: 400 })
+    const currency = (value, label) => {
+      const amount = value === '' || value == null ? 0 : Number(value)
+      if (!Number.isSafeInteger(amount) || amount < 0 || amount > 1000000000) {
+        throw Object.assign(Error(`${label} price must be a whole number from 0 to 1,000,000,000.`), { status: 400 })
+      }
+      return amount
+    }
     const imageUrl = clean(input.imageUrl, 2048)
     const imageData = input.imageData ? Buffer.from(String(input.imageData).replace(/^data:image\/[a-zA-Z0-9.+-]+;base64,/, ''), 'base64') : null
     if (imageData && (imageData.length > 8 * 1024 * 1024 || !['89504e47','ffd8ff','47494638','52494646'].some(sig => imageData.subarray(0,4).toString('hex').startsWith(sig)))) throw Object.assign(Error('Upload a valid PNG, JPEG, GIF or WebP image under 8 MB.'), { status: 400 })
@@ -347,7 +354,7 @@ function createDashboard ({ sessions, database, lease, logger }) {
       name, version: clean(input.version, 100), arc: clean(input.arc, 100), cardType: clean(input.cardType || 'character', 20).toLowerCase() === 'weapon' ? 'weapon' : 'character',
       renderer: ['old-gen', 'ai-custom'].includes(String(input.renderer || 'old-gen')) ? String(input.renderer || 'old-gen') : 'old-gen',
       rarity: n(input.rarity, 1, 6, 3), percentRating: n(input.percentRating, 0, 100, 50), starRating: n(input.starRating, 0, 10, 5),
-      baseDamage: n(input.baseDamage, 0, 100000), abilities, weapons, coin: 0, zen: 0,
+      baseDamage: n(input.baseDamage, 0, 100000), abilities, weapons, coin: currency(input.coin, 'Coins'), zen: currency(input.zen, 'Zen'),
       claimLimit: n(input.claimLimit, 1, 100000, 30), expiresAt: expiresAt ? expiresAt.toISOString() : null, imageUrl, imageData: imageData ? imageData.toString('base64') : null
     }
   }
@@ -370,7 +377,12 @@ function createDashboard ({ sessions, database, lease, logger }) {
     const date = d.expiresAt ? new Date(d.expiresAt).toISOString().slice(0, 10) : 'Never'
     const abilities = d.abilities.length ? d.abilities.map(x => `${x.name} : ${x.damage}`).join('\n') : '—'
     const weapons = d.weapons.length ? d.weapons.map(x => `${x.name} : ${x.damage}`).join('\n') : '—'
-    return ['*AXYN CORE - Lil Clutch & Montai*','*CARD CODE*','',`Name : ${d.name}`,`Version : ${d.version || '—'}`,`Arc : ${d.arc || '—'}`,`Ability : ${d.abilities.map(x => x.name).join(' , ') || '—'}`,`Weapon : ${d.weapons.map(x => x.name).join(' , ') || '—'}`,'','*Ability damage*',abilities,'','*Weapon damage*',weapons,'',`Rating : ${d.percentRating}/100`,`Star Rating : ${d.starRating}/10`,'*Claim*',`Free to claim · ${claim} / ${d.claimLimit}`,`Expires date : ${date}`].join('\n')
+    const coinCost = Number(d.coin || 0)
+    const zenCost = Number(d.zen || 0)
+    const claimPrice = coinCost || zenCost
+      ? [coinCost ? `${coinCost.toLocaleString('en-US')} Coins` : '', zenCost ? `${zenCost.toLocaleString('en-US')} Zen` : ''].filter(Boolean).join(' + ')
+      : 'Free to claim'
+    return ['*AXYN CORE - Lil Clutch & Montai*','*CARD CODE*','',`Name : ${d.name}`,`Version : ${d.version || '—'}`,`Arc : ${d.arc || '—'}`,`Ability : ${d.abilities.map(x => x.name).join(' , ') || '—'}`,`Weapon : ${d.weapons.map(x => x.name).join(' , ') || '—'}`,'','*Ability damage*',abilities,'','*Weapon damage*',weapons,'',`Rating : ${d.percentRating}/100`,`Star Rating : ${d.starRating}/10`,'*Claim*',`${claimPrice} · ${claim} / ${d.claimLimit}`,`Expires date : ${date}`].join('\n')
   }
 
   async function handle (req, res) {
@@ -569,7 +581,7 @@ function createDashboard ({ sessions, database, lease, logger }) {
                 fields.arc ? `Arc: ${fields.arc}` : '',
                 `Missing fields to fill: ${missing.join(', ')}`,
                 'Return ONLY a JSON object with those keys. abilities is an array of {name,damage}; weapons is an array of strings.',
-                'Use canonical anime knowledge for abilities and weapons. Damage and ratings are game-balance estimates, not canon claims. Cards are FREE TO CLAIM; never include prices.'
+                'Use canonical anime knowledge for abilities and weapons. Damage and ratings are game-balance estimates, not canon claims. Do not invent or include prices; claim pricing is configured separately by the dashboard owner.'
               ].filter(Boolean).join('\n')
               const r = await fetch('https://api.groq.com/openai/v1/chat/completions', {
                 method: 'POST',
@@ -593,7 +605,7 @@ function createDashboard ({ sessions, database, lease, logger }) {
                 const safe = {}
                 for (const key of missing) if (parsed[key] != null && parsed[key] !== '') safe[key] = parsed[key]
                 if (Object.keys(safe).length) {
-                  json(res, 200, { ok: true, fields: safe, source: 'Groq', note: 'Filled by Groq. Abilities and weapons should match the character. Cards are free to claim.' })
+                  json(res, 200, { ok: true, fields: safe, source: 'Groq', note: 'Filled by Groq. Abilities and weapons should match the character. Claim prices are set separately in Card Studio.' })
                   return true
                 }
               }
@@ -638,7 +650,7 @@ function createDashboard ({ sessions, database, lease, logger }) {
           if (missing.includes('percentRating')) safe.percentRating = Math.min(99, 55 + scale * 7)
           if (missing.includes('starRating')) safe.starRating = Math.min(10, Math.round((55 + scale * 7) / 10))
           if (missing.includes('rarity')) safe.rarity = scale
-          json(res, 200, { ok:true, fields:safe, source:'SerpApi character and artwork search', note: artworkUrl ? 'Character details and artwork were found with SerpApi. Cards are free to claim; damage and ratings are game-balance estimates.' : 'Character details were search-assisted. No suitable artwork URL was found, so choose artwork manually. Cards are free to claim.' }); return true
+          json(res, 200, { ok:true, fields:safe, source:'SerpApi character and artwork search', note: artworkUrl ? 'Character details and artwork were found with SerpApi. Claim prices are set separately in Card Studio; damage and ratings are game-balance estimates.' : 'Character details were search-assisted. No suitable artwork URL was found, so choose artwork manually. Claim prices are set separately in Card Studio.' }); return true
         }
         if (req.method === 'POST' && url.pathname === '/dashboard/api/card-studio/preview') {
           const input = normalizeStudioInput(await body(req, 12 * 1024 * 1024))
@@ -658,7 +670,9 @@ function createDashboard ({ sessions, database, lease, logger }) {
         if (req.method === 'GET' && url.pathname === '/dashboard/api/card-studio/list') {
           const [studio, drops] = await Promise.all([
             d.query(`SELECT id,name,created_at,spawned_at,claim_code,claim_count,
-              (card_data->>'claimLimit')::int AS claim_limit FROM axyon_card_studio ORDER BY id DESC`),
+              (card_data->>'claimLimit')::int AS claim_limit,
+              COALESCE((card_data->>'coin')::bigint,0) AS price_coins,
+              COALESCE((card_data->>'zen')::bigint,0) AS price_zen FROM axyon_card_studio ORDER BY id DESC`),
             cardStore.cardDropArchive()
           ])
           const cards = [
@@ -706,7 +720,32 @@ function createDashboard ({ sessions, database, lease, logger }) {
           const source = String(payload.source || 'studio')
           const id = Number(payload.id)
           if (!Number.isSafeInteger(id) || id < 1 || !['studio', 'drop'].includes(source)) { json(res, 400, {ok:false,error:'Choose a valid existing card.'}); return true }
-          const input = normalizeStudioInput(payload.fields || payload)
+          const rawFields = { ...(payload.fields || payload) }
+          // An edit that changes only stats must reuse the original source art.
+          // The client may not retain a browser File/DataURL after a reload.
+          if (!rawFields.imageData && !/^https:\/\//i.test(String(rawFields.imageUrl || ''))) {
+            let sourceRow
+            if (source === 'studio') {
+              sourceRow = (await d.query('SELECT card_data,artwork_url,image_data FROM axyon_card_studio WHERE id=$1', [id])).rows[0]
+              if (sourceRow) {
+                rawFields.coin ??= sourceRow.card_data?.coin ?? 0
+                rawFields.zen ??= sourceRow.card_data?.zen ?? 0
+                rawFields.imageUrl = sourceRow.artwork_url || sourceRow.card_data?.imageUrl || ''
+                const bytes = Buffer.isBuffer(sourceRow.image_data) ? sourceRow.image_data : Buffer.from(sourceRow.image_data || [])
+                if (bytes.length) rawFields.imageData = `data:${imageMime(bytes) || 'image/png'};base64,${bytes.toString('base64')}`
+              }
+            } else {
+              await cardStore.cardDrops()
+              sourceRow = (await d.query('SELECT image_url,artwork_data FROM axyon_card_drops WHERE id=$1', [id])).rows[0]
+              if (sourceRow) {
+                rawFields.imageUrl = sourceRow.image_url || ''
+                const bytes = Buffer.isBuffer(sourceRow.artwork_data) ? sourceRow.artwork_data : Buffer.from(sourceRow.artwork_data || [])
+                if (bytes.length) rawFields.imageData = `data:${imageMime(bytes) || 'image/png'};base64,${bytes.toString('base64')}`
+              }
+            }
+            if (!sourceRow) { json(res, 404, {ok:false,error:'Saved card not found.'}); return true }
+          }
+          const input = normalizeStudioInput(rawFields)
           const { art, rendered } = await renderStudioCard(input)
           const weapon = input.weapons.map(x => x.name).join(', ') || '—'
           const ability = input.abilities.map(x => x.name).join(', ') || '—'

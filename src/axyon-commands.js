@@ -79,11 +79,104 @@ function createCommands ({ axyon, economy, logger, ai }) {
     return command.handler(sock, message, ctx, args, content)
   }
 
+  async function identitySetFor (ctx) {
+    const ids = new Set([String(ctx.userId), ...(ctx.userAliases || []).map(String)].filter(Boolean))
+    if (typeof store.playerIdentityCandidates === 'function') {
+      const candidates = await store.playerIdentityCandidates([...ids]).catch(() => [])
+      for (const id of candidates) if (id) ids.add(String(id))
+    } else if (typeof store.resolvePlayerStorageId === 'function') {
+      for (const id of [...ids]) {
+        const canonical = await store.resolvePlayerStorageId(id).catch(() => null)
+        if (canonical) ids.add(String(canonical))
+      }
+    }
+    return ids
+  }
+
   async function activeRoomFor (ctx) {
     const rows = await store.roomsFor(ctx.jid).catch(() => [])
-    const ids = new Set([String(ctx.userId), ...(ctx.userAliases || []).map(String)])
+    const ids = await identitySetFor(ctx)
     return rows.find(room => !['completed', 'cancelled', 'expired'].includes(String(room.status)) &&
       Array.isArray(room.participants) && room.participants.some(part => ids.has(String(part.userId)))) || null
+  }
+
+  /** Clear all live references when a player leaves or a party is ended. */
+  async function cleanupPartySessions (ctx, { partyId = null, disband = false, closeIfLeader = false, closeOwnedRooms = false } = {}) {
+    const ids = await identitySetFor(ctx)
+    const allParties = await store.partiesForUser(ctx.jid, [...ids]).catch(async () => {
+      const one = await store.partyForUser(ctx.jid, ctx.userId).catch(() => null)
+      return one ? [one] : []
+    })
+    const parties = partyId == null ? allParties : allParties.filter(party => Number(party.id) === Number(partyId))
+    const partyIds = new Set(parties.map(party => Number(party.id)))
+    const closedPartyIds = new Set()
+    let removedFromParties = 0
+
+    for (const party of parties) {
+      const leaderLeaving = ids.has(String(party.leader))
+      const close = disband || (closeIfLeader && leaderLeaving)
+      if (close) {
+        await store.updateParty(party.id, [], 'cancelled', [], [], {
+          ...(party.state || {}), floorBattle: null,
+          endedBy: String(ctx.userId), endedAt: new Date().toISOString()
+        })
+        closedPartyIds.add(Number(party.id))
+        removedFromParties += (party.members || []).length
+        continue
+      }
+      await store.mutateParty(party.id, current => {
+        const members = (current.members || []).map(String).filter(id => !ids.has(id))
+        const invited = (current.invited || []).map(String).filter(id => !ids.has(id))
+        const ready = (current.ready || []).map(String).filter(id => !ids.has(id))
+        const state = store.removePartyUsersFromState(current.state, [...ids])
+        const currentLeaderLeaving = ids.has(String(current.leader))
+        const floorEnded = Boolean(state.floorBattle?.completed)
+        // If the departing players were the last active fighters, discard the
+        // completed snapshot so the remaining roster can launch a fresh floor.
+        if (!members.length || floorEnded) state.floorBattle = null
+        return {
+          ...current, members, invited, ready, state,
+          leader: currentLeaderLeaving ? (members[0] || current.leader) : current.leader,
+          status: members.length ? (floorEnded && current.status === 'battling' ? 'started' : current.status) : 'cancelled'
+        }
+      })
+      removedFromParties += 1
+    }
+
+    const rooms = await store.roomsFor(ctx.jid).catch(() => [])
+    let changedRooms = 0
+    for (const room of rooms) {
+      if (['completed', 'cancelled', 'expired'].includes(String(room.status))) continue
+      const linkedPartyId = Number(room.entry_requirements?.partyId || 0)
+      const linkedToParty = linkedPartyId > 0 && partyIds.has(linkedPartyId)
+      const participants = Array.isArray(room.participants) ? room.participants : []
+      const ownsRoom = ids.has(String(room.owner_id))
+      const isParticipant = participants.some(part => ids.has(String(part.userId)))
+      if (!linkedToParty && !isParticipant && !(closeOwnedRooms && ownsRoom)) continue
+
+      const closeRoom = linkedToParty && (closedPartyIds.has(linkedPartyId) || disband) || (closeOwnedRooms && ownsRoom)
+      if (closeRoom) {
+        await store.updateRoom(room.room_key, { status: 'cancelled', participants: [], result: disband ? 'party_disbanded' : `Ended by ${ctx.userId}` })
+        changedRooms += 1
+        continue
+      }
+
+      const remaining = participants.filter(part => !ids.has(String(part.userId)))
+      const ownerLeft = ownsRoom
+      const nextOwner = ownerLeft ? (remaining[0]?.userId || null) : room.owner_id
+      const nextParticipants = remaining.map(part => ({
+        ...part,
+        role: ownerLeft ? (String(part.userId) === String(nextOwner) ? 'leader' : 'member') : part.role
+      }))
+      await store.updateRoom(room.room_key, {
+        participants: nextParticipants,
+        status: nextParticipants.length ? null : 'cancelled',
+        result: nextParticipants.length ? null : 'abandoned',
+        ownerId: nextOwner
+      })
+      changedRooms += 1
+    }
+    return { parties: parties.length, closedParties: closedPartyIds.size, removedFromParties, rooms: changedRooms }
   }
 
   function adventureModeForRoom (room) {
@@ -292,6 +385,48 @@ Reason: ${lock.reason}` : ''}`)
     cmd(action, 'management', `{p}${action} @player <value>`, 'Owner-only player progression control. Mention a player or reply to their message.', async (sock, message, ctx, args, content) => ownerTargetCommand(sock, message, ctx, args, content, action))
   }
 
+  cmd('transfer', 'economy', '{p}transfer @player <amount> <coins|zen>', 'Transfer Coins or Zen from your own balance to another registered player.', async (sock, message, ctx, args, content) => {
+    const candidates = await resolveTargetUserCandidates(sock, content)
+    if (!candidates.length) return axyon.send(sock, ctx.jid, message, `Usage: *${ctx.prefix}transfer @player <amount> <coins|zen>*`)
+    let recipient = null
+    for (const candidate of candidates) {
+      recipient = await store.player(candidate)
+      if (recipient) break
+    }
+    if (!recipient) return axyon.send(sock, ctx.jid, message, `That player must use *${ctx.prefix}arise* before receiving a transfer.`)
+    // Only link alternate WhatsApp IDs after a real registered player row is found.
+    const linked = await safeLinkPlayerAliases(candidates, recipient.userId)
+    if (linked) recipient = await store.player(linked) || recipient
+    const values = (args || []).filter(value => !String(value).startsWith('@'))
+    const amountToken = String(values[0] || '').replace(/,/g, '')
+    const amount = /^\d+$/.test(amountToken) ? Number(amountToken) : NaN
+    const currency = String(values[1] || '').toLowerCase()
+    if (!Number.isSafeInteger(amount) || amount <= 0 || !['coin', 'coins', 'zen'].includes(currency)) {
+      return axyon.send(sock, ctx.jid, message, `Usage: *${ctx.prefix}transfer @player <positive amount> <coins|zen>*\nExample: *${ctx.prefix}transfer @player 8 coins*`)
+    }
+    const sender = await store.player(ctx.userId)
+    if (!sender) return axyon.send(sock, ctx.jid, message, `Use *${ctx.prefix}arise* before transferring currency.`)
+    const result = await store.transferCurrency(ctx.userId, recipient.userId, currency, amount)
+    const unit = currency === 'zen' ? 'Zen' : 'Coins'
+    if (!result.ok) {
+      const reason = {
+        amount: 'Enter a positive whole-number amount.', currency: 'Choose Coins or Zen.',
+        self: 'You cannot transfer currency to yourself.',
+        not_registered: 'Both players must be registered with AXYON.',
+        insufficient: `You do not have enough ${unit}. Your balance is ${fmt(result.balance)}.`
+      }
+      return axyon.send(sock, ctx.jid, message, `❌ ${reason[result.reason] || 'The transfer could not be completed.'}`)
+    }
+    await store.log(ctx.userId, 'currency_transfer', recipient.userId, { currency: result.currency, amount: result.amount, senderAfter: result.senderAfter, recipientAfter: result.recipientAfter })
+    return axyon.send(sock, ctx.jid, message, [
+      `${W}`, '', '✅ *TRANSFER COMPLETE*', '',
+      `From: *${sender.name || ctx.userId}*`,
+      `To: *${recipient.name || recipient.userId}*`,
+      `Transferred: *${fmt(result.amount)} ${unit}*`,
+      `Your remaining balance: *${fmt(result.senderAfter)} ${unit}*`
+    ].join('\n'))
+  })
+
   /* ---------------------------------------------------------------- stages */
 
   cmd('stages', 'battle', '{p}stages', 'List battle stages and your position.', async (s, m, ctx) => axyon.listStages(s, m, ctx))
@@ -442,12 +577,15 @@ Reason: ${lock.reason}` : ''}`)
     const soloBattle = await store.getBattle(ctx.userId).catch(() => null)
     const party = await store.partyForUser(ctx.jid, ctx.userId).catch(() => null)
     const duel = await store.activeDuelForUser(ctx.userId, ctx.jid).catch(() => null)
-    const room = await activeRoomFor(ctx).catch(() => null)
+    const rooms = await store.roomsFor(ctx.jid).catch(() => [])
+    const identityIds = await identitySetFor(ctx)
+    const activeRooms = rooms.filter(room => !['completed', 'cancelled', 'expired'].includes(String(room.status)) &&
+      (identityIds.has(String(room.owner_id)) || (room.participants || []).some(part => identityIds.has(String(part.userId)))))
     const active = []
     if (soloBattle) active.push(`• Solo encounter: *${soloBattle.enemy?.name || 'Active enemy'}*`)
     if (party && ['open', 'started', 'battling'].includes(String(party.status))) active.push(`• Party: *${party.status}* (${(party.members || []).length} member(s))`)
     if (duel) active.push(`• Duel: *${duel.id}*`)
-    if (room) active.push(`• ${room.name || room.mode_id || 'Campaign'} room: *${room.room_key}*`)
+    for (const room of activeRooms) active.push(`• ${room.name || room.mode_id || 'Campaign'} room: *${room.room_key}*`)
     if (!active.length) return axyon.send(s, ctx.jid, m, 'You have no active AXYON encounter, party, duel or campaign session to end.')
 
     if (phrase !== 'confirm') {
@@ -473,52 +611,31 @@ Reason: ${lock.reason}` : ''}`)
       await store.log(ctx.userId, 'end_solo_encounter', String(soloBattle.enemy?.name || ''), {})
       ended.push('Solo encounter ended')
     }
-
-    // The existing retreat handlers already enforce no rewards and preserve
-    // the other party member's/duel opponent's account state.
-    if (party?.status === 'battling' && party.state?.floorBattle) {
-      await axyon.battleAct(s, m, ctx, 'retreat')
-      // Retreat ends this player's participation as well as their turn. The
-      // battle snapshot keeps the retreat marker for rewards/turn rotation,
-      // while removing the player from the party stops !end seeing it again.
-      await store.mutateParty(party.id, current => {
-        const members = (current.members || []).filter(id => String(id) !== String(ctx.userId))
-        const invited = (current.invited || []).filter(id => String(id) !== String(ctx.userId))
-        const ready = (current.ready || []).filter(id => String(id) !== String(ctx.userId))
-        return { ...current, members, invited, ready, status: members.length ? current.status : 'cancelled' }
-      })
-      ended.push('Left active party battle')
+    if (party && ['open', 'started', 'battling'].includes(String(party.status))) {
+      const leaderEnding = identityIds.has(String(party.leader))
+      if (party.status === 'battling' && party.state?.floorBattle?.players) {
+        const combatPlayers = party.state.floorBattle.players
+        const playerState = [...identityIds].map(id => combatPlayers[id]).find(Boolean)
+        const p = await store.player(ctx.userId).catch(() => null)
+        if (p && playerState) {
+          p.hp = Math.max(0, Math.min(p.maxHp, Number(playerState.hp ?? p.hp)))
+          p.powerEnergy = Math.max(0, Math.min(p.maxPowerEnergy, Number(playerState.energy ?? p.powerEnergy)))
+          p.mp = Math.max(0, Math.min(p.maxMp, Number(playerState.mp ?? p.mp)))
+          p.fatigue = Math.max(0, Math.min(100, Number(playerState.fatigue ?? p.fatigue)))
+          p.fatigueUpdatedAt = new Date().toISOString()
+          await store.savePlayer(p)
+        }
+      }
+      await cleanupPartySessions(ctx, { partyId: party.id, closeIfLeader: true, closeOwnedRooms: true })
+      ended.push(leaderEnding ? 'Party and shared activity closed' : 'Left the active party')
+    } else {
+      // Clear any orphaned room membership as well, even if the party row was
+      // already closed or its member list had become inconsistent.
+      await cleanupPartySessions(ctx, { closeOwnedRooms: true })
     }
     if (duel) {
       await axyon.duelAct(s, m, ctx, 'retreat')
       ended.push('Retreated from active duel')
-    }
-
-    if (party && ['open', 'started'].includes(String(party.status))) {
-      const isLeader = String(party.leader) === String(ctx.userId)
-      if (isLeader) {
-        await store.updateParty(party.id, party.members || [], 'cancelled', [], [], { ...(party.state || {}), endedBy: String(ctx.userId), endedAt: new Date().toISOString() })
-        ended.push('Closed your party')
-      } else {
-        const members = (party.members || []).filter(id => String(id) !== String(ctx.userId))
-        const invited = (party.invited || []).filter(id => String(id) !== String(ctx.userId))
-        const ready = (party.ready || []).filter(id => String(id) !== String(ctx.userId))
-        await store.updateParty(party.id, members, members.length ? null : 'cancelled', invited, ready, party.state || {})
-        ended.push('Left party')
-      }
-    }
-
-    if (room) {
-      const participants = Array.isArray(room.participants) ? room.participants : []
-      const isLeader = String(room.owner_id) === String(ctx.userId)
-      if (isLeader) {
-        await store.updateRoom(room.room_key, { status: 'cancelled', result: `Ended by ${ctx.userId}` })
-        ended.push('Closed shared campaign room')
-      } else {
-        const remaining = participants.filter(part => String(part.userId) !== String(ctx.userId))
-        await store.updateRoom(room.room_key, { participants: remaining, status: remaining.length ? null : 'cancelled' })
-        ended.push('Left shared campaign room')
-      }
     }
 
     const progress = await store.player(ctx.userId).catch(() => null)
@@ -824,7 +941,7 @@ Recipe: *${combos.formatRecipe(combo, ctx.prefix)}*` : `✅ ${row.combo_key}`
     const settings = ctx.settings
     const partyCapacity = Math.max(2, Math.min(20, Math.floor(Number(settings.partyMax) || 5)))
     const open = await store.openParty(ctx.jid)
-    const identityIds = new Set([String(ctx.userId), ...(ctx.userAliases || []).map(String)])
+    const identityIds = await identitySetFor(ctx)
     const samePlayer = id => identityIds.has(String(id))
     const isLeader = party => party && samePlayer(party.leader)
     const partyPrivacy = party => String(party?.state?.privacy || ((party?.invited || []).length ? 'invite-only' : 'open'))
@@ -833,6 +950,26 @@ Recipe: *${combos.formatRecipe(combo, ctx.prefix)}*` : `✅ ${row.combo_key}`
       const p = await store.player(id)
       return `• *${p?.name || id}*${samePlayer(id) ? ' (you)' : ''}${open && (String(id) === String(open.leader) || samePlayer(open.leader) && samePlayer(id)) ? ' 👑' : ''}`
     }))
+
+    if (sub === 'leave') {
+      const parties = await store.partiesForUser(ctx.jid, [...identityIds]).catch(() => [])
+      const rooms = await store.roomsFor(ctx.jid).catch(() => [])
+      const hasRoomReference = rooms.some(room => !['completed', 'cancelled', 'expired'].includes(String(room.status)) &&
+        (identityIds.has(String(room.owner_id)) || (room.participants || []).some(part => identityIds.has(String(part.userId)))))
+      if (!parties.length && !hasRoomReference) return axyon.send(s, ctx.jid, m, 'You are not currently in an active party or shared party session.')
+      const result = await cleanupPartySessions(ctx)
+      await store.log(ctx.userId, 'party_leave', ctx.jid, { parties: result.parties, rooms: result.rooms })
+      return axyon.send(s, ctx.jid, m, `👋 You left the party session. Your party membership and old activity references have been cleared. ${result.rooms ? `${result.rooms} linked room(s) updated.` : ''} You can now start a solo activity.`)
+    }
+
+    if (sub === 'disband') {
+      const parties = await store.partiesForUser(ctx.jid, [...identityIds]).catch(() => [])
+      const targetParty = parties.find(party => samePlayer(party.leader)) || null
+      if (!targetParty) return axyon.send(s, ctx.jid, m, parties.length ? 'Only the Party Leader can disband this party.' : 'You are not currently in an active party.')
+      const result = await cleanupPartySessions(ctx, { partyId: targetParty.id, disband: true })
+      await store.log(ctx.userId, 'party_disband', String(targetParty.id), { rooms: result.rooms })
+      return axyon.send(s, ctx.jid, m, '🛑 Party disbanded. Its members can now start new activities. Character and saved story progress are untouched.')
+    }
 
     if (sub === 'create') {
       const p = await store.player(ctx.userId)
@@ -905,44 +1042,6 @@ Recipe: *${combos.formatRecipe(combo, ctx.prefix)}*` : `✅ ${row.combo_key}`
       await store.updateParty(open.id, members, null, nextInvited, ready)
       await store.log(ctx.userId, 'party_join', String(open.id))
       return axyon.send(s, ctx.jid, m, `${W}\n\n✅ *JOINED PARTY*\n\n*${player.name || ctx.userId}* joined.\nMembers: *${members.length}/${partyCapacity}*`)
-    }
-
-    if (sub === 'leave') {
-      const active = await activeRoomFor(ctx)
-      if (active?.entry_requirements?.partyId) {
-        const leavingIds = new Set([String(ctx.userId), ...(ctx.userAliases || []).map(String)])
-        const participants = (active.participants || []).filter(part => !leavingIds.has(String(part.userId)))
-        if (participants.length === (active.participants || []).length) return axyon.send(s, ctx.jid, m, 'You are not listed in this party session.')
-        const ownerLeft = leavingIds.has(String(active.owner_id))
-        const nextOwner = ownerLeft ? (participants[0]?.userId || null) : active.owner_id
-        await store.updateRoom(active.room_key, {
-          participants: participants.map(part => ({
-            ...part,
-            role: ownerLeft ? (String(part.userId) === String(nextOwner) ? 'leader' : 'member') : part.role
-          })),
-          status: participants.length ? active.status : 'cancelled',
-          ownerId: ownerLeft ? (nextOwner || null) : null
-        })
-        const partyId = Number(active.entry_requirements?.partyId || 0)
-        if (partyId) {
-          await store.mutateParty(partyId, current => {
-            const members = (current.members || []).filter(id => !leavingIds.has(String(id)))
-            const invited = (current.invited || []).filter(id => !leavingIds.has(String(id)))
-            const ready = (current.ready || []).filter(id => !leavingIds.has(String(id)))
-            const state = { ...(current.state || {}) }
-            if (state.floorBattle) {
-              state.floorBattle = { ...state.floorBattle, retreats: [...new Set([...(state.floorBattle.retreats || []), ...leavingIds])] }
-            }
-            return {
-              ...current, members, invited, ready, state,
-              leader: leavingIds.has(String(current.leader)) ? (members[0] || current.leader) : current.leader,
-              status: members.length ? current.status : 'closed'
-            }
-          })
-        }
-        await store.log(ctx.userId, 'party_leave', active.room_key, { remaining: participants.length })
-        return axyon.send(s, ctx.jid, m, `👋 You left the party session. *${participants.length}* participant(s) remain. You can now start solo activities.`)
-      }
     }
 
     if (!open) {
@@ -1019,11 +1118,6 @@ The shared session is open. Use *${ctx.prefix}session* to inspect it.`)
       await store.updateParty(open.id, members, null, open.invited || [], ready)
       return axyon.send(s, ctx.jid, m, `Removed @${target.split('@')[0]} from the party.`)
     }
-    if (sub === 'disband') {
-      if (!isLeader(open)) return axyon.send(s, ctx.jid, m, 'Only the Party Leader can disband this party.')
-      await store.updateParty(open.id, [], 'closed', [], [])
-      return axyon.send(s, ctx.jid, m, '🛑 Party disbanded. Existing character and story progress is untouched.')
-    }
     if (sub === 'save') {
       const saveAction = String(args[1] || 'progress').toLowerCase()
       return saveAction === 'status' ? invokeLocal('save', s, m, ctx, ['status'], {})
@@ -1032,19 +1126,6 @@ The shared session is open. Use *${ctx.prefix}session* to inspect it.`)
     if (sub === 'login') return invokeLocal('login', s, m, ctx, ['multiplayer', String(args[1] || '')], {})
     if (sub === 'logout') return invokeLocal('logout', s, m, ctx, ['multiplayer'], {})
     if (sub === 'resume' || sub === 'rejoin') return invokeLocal('session', s, m, ctx, ['resume'], {})
-    if (sub === 'leave') {
-      const members = (open.members || []).filter(x => !samePlayer(x))
-      if (members.length === (open.members || []).length) return axyon.send(s, ctx.jid, m, 'You are not in this party.')
-      const invited = (open.invited || []).filter(id => !samePlayer(id))
-      const ready = (open.ready || []).filter(id => !samePlayer(id))
-      const leaderLeft = samePlayer(open.leader)
-      await store.mutateParty(open.id, current => ({
-        ...current, members, invited, ready,
-        leader: leaderLeft ? (members[0] || current.leader) : current.leader,
-        status: members.length ? current.status : 'closed'
-      }))
-      return axyon.send(s, ctx.jid, m, `👋 You left the party. *${members.length}* remain.${leaderLeft && members.length ? `\nNew leader: @${members[0].split('@')[0]}` : ''}`)
-    }
     return axyon.send(s, ctx.jid, m, `⌘ *PARTY COMMANDS*
 
 ${ctx.prefix}party create [open|invite-only]
@@ -1528,13 +1609,17 @@ Accept with *${ctx.prefix}duel accept*.`)
     const target = String(args[1] ?? args[0] ?? '').trim()
     if (/^#?[A-Z0-9]{6}$/i.test(target)) {
       const studio = await store.claimStudioCard(ctx.userId, target).catch(() => null)
-      if (studio?.ok) return axyon.send(s, ctx.jid, m, `🎴 *CARD CLAIMED*\n\n${studio.card.name} · Collection #${studio.slot}\n✨ Free claim\nClaims: ${studio.claimed}/${studio.limit}`)
+      if (studio?.ok) {
+        const cost = [studio.paidCoins ? `${fmt(studio.paidCoins)} Coins` : '', studio.paidZen ? `${fmt(studio.paidZen)} Zen` : ''].filter(Boolean).join(' + ')
+        return axyon.send(s, ctx.jid, m, `🎴 *CARD CLAIMED*\n\n${studio.card.name} · Collection #${studio.slot}\n${cost ? `Paid: ${cost}` : '✨ Free claim'}\nClaims: ${studio.claimed}/${studio.limit}`)
+      }
       if (studio && studio.reason !== 'not_found') {
         const messages = {
           not_registered:'Use !arise first.', claimed:'You have already claimed this card.',
           expired:'This card has expired.', limit:'All copies of this card have been claimed.',
           coins:`Not enough Coins. Required: ${fmt(studio.required)} · Available: ${fmt(studio.balance)}.`,
-          zen:`Not enough Zen. Required: ${fmt(studio.required)} · Available: ${fmt(studio.balance)}.`
+          zen:`Not enough Zen. Required: ${fmt(studio.required)} · Available: ${fmt(studio.balance)}.`,
+          invalid_price:'This card has an invalid claim price. Contact the dashboard owner.'
         }
         return axyon.send(s, ctx.jid, m, `❌ ${messages[studio.reason] || 'This card cannot be claimed.'}`)
       }

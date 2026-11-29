@@ -1013,6 +1013,52 @@ async function grantStatPoints (userId, amount) {
   return norm(r.rows[0])
 }
 
+/** Atomically transfer Coins or Zen between two registered player accounts. */
+async function transferCurrency (fromUserId, toUserId, currency, amount) {
+  await ensureSchema()
+  const unit = String(currency || '').toLowerCase()
+  const field = ['coin', 'coins'].includes(unit) ? 'coins' : unit === 'zen' ? 'zen' : null
+  const value = Number(amount)
+  if (!field) return { ok: false, reason: 'currency' }
+  if (!Number.isSafeInteger(value) || value <= 0) return { ok: false, reason: 'amount' }
+  const fromId = await resolvePlayerStorageId(fromUserId)
+  const toId = await resolvePlayerStorageId(toUserId)
+  if (!fromId || !toId) return { ok: false, reason: 'not_registered' }
+  if (String(fromId) === String(toId)) return { ok: false, reason: 'self' }
+  const client = await db().connect()
+  try {
+    await client.query('BEGIN')
+    const ids = [String(fromId), String(toId)].sort()
+    const locked = await client.query(
+      `SELECT user_id,coins::text AS coins,zen::text AS zen FROM axyon_players
+        WHERE user_id=ANY($1::text[]) ORDER BY user_id FOR UPDATE`, [ids]
+    )
+    const rows = new Map(locked.rows.map(row => [String(row.user_id), row]))
+    const sender = rows.get(String(fromId))
+    const recipient = rows.get(String(toId))
+    if (!sender || !recipient) { await client.query('ROLLBACK'); return { ok: false, reason: 'not_registered' } }
+    const before = BigInt(sender[field] || 0)
+    const recipientBefore = BigInt(recipient[field] || 0)
+    const amountBig = BigInt(value)
+    if (before < amountBig) {
+      await client.query('ROLLBACK')
+      return { ok: false, reason: 'insufficient', balance: before.toString(), required: value }
+    }
+    await client.query(`UPDATE axyon_players SET ${field}=${field}-$2::bigint,updated_at=NOW() WHERE user_id=$1`, [String(fromId), String(value)])
+    await client.query(`UPDATE axyon_players SET ${field}=${field}+$2::bigint,updated_at=NOW() WHERE user_id=$1`, [String(toId), String(value)])
+    await client.query('COMMIT')
+    return {
+      ok: true, currency: field, amount: value,
+      senderBefore: before.toString(), senderAfter: (before - amountBig).toString(),
+      recipientBefore: recipientBefore.toString(), recipientAfter: (recipientBefore + amountBig).toString(),
+      senderId: String(fromId), recipientId: String(toId)
+    }
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => {})
+    throw error
+  } finally { client.release() }
+}
+
 /** Atomically spend unallocated points on one supported permanent stat. */
 async function allocateStatPoints (userId, stat, amount) {
   const columns = { atk: 'atk', def: 'def', spd: 'spd', str: 'str', per: 'per', sta: 'sta', vit: 'vit' }
@@ -1411,33 +1457,47 @@ async function createCardDrop (drop) {
 async function claimStudioCard (ownerId, rawCode) {
   await ensureSchema()
   const code = String(rawCode || '').replace(/^#/, '').trim().toUpperCase()
+  const storedOwnerId = await resolvePlayerStorageId(ownerId)
+  if (!storedOwnerId) return { ok: false, reason: 'not_registered' }
   const client = await db().connect()
   try {
     await client.query('BEGIN')
-    const playerResult = await client.query('SELECT * FROM axyon_players WHERE user_id=$1 FOR UPDATE', [ownerId])
+    const playerResult = await client.query('SELECT * FROM axyon_players WHERE user_id=$1 FOR UPDATE', [storedOwnerId])
     if (!playerResult.rows[0]) { await client.query('ROLLBACK'); return { ok: false, reason: 'not_registered' } }
     const found = await client.query('SELECT * FROM axyon_card_studio WHERE claim_code=$1 FOR UPDATE', [code])
     const drop = found.rows[0]
     if (!drop) { await client.query('ROLLBACK'); return { ok: false, reason: 'not_found' } }
     const data = drop.card_data || {}
-    if (data.expiresAt && new Date(data.expiresAt).getTime() <= Date.now()) { await client.query('ROLLBACK'); return {ok:false,reason:'expired'} }
+    if (data.expiresAt && new Date(data.expiresAt).getTime() <= Date.now()) { await client.query('ROLLBACK'); return { ok: false, reason: 'expired' } }
     const limit = Math.max(1, Number(data.claimLimit) || 30)
     if (Number(drop.claim_count) >= limit) { await client.query('ROLLBACK'); return { ok: false, reason: 'limit' } }
-    const prior = await client.query('SELECT 1 FROM axyon_card_studio_claims WHERE card_id=$1 AND user_id=$2', [drop.id, ownerId])
+    const prior = await client.query('SELECT 1 FROM axyon_card_studio_claims WHERE card_id=$1 AND user_id=$2', [drop.id, storedOwnerId])
     if (prior.rows[0]) { await client.query('ROLLBACK'); return { ok: false, reason: 'claimed' } }
-    // Card drops are collectibles: claiming never costs Coins or Zen.
-    // Ignore legacy card_data.coin/zen values so old cards are free too.
-    const coinCost = 0
-    const zenCost = 0
-    const slotResult = await client.query('SELECT COALESCE(MAX(slot),0)+1 AS next FROM axyon_cards WHERE owner_id=$1', [ownerId])
+
+    const coinCost = Number(data.coin ?? 0)
+    const zenCost = Number(data.zen ?? 0)
+    if (!Number.isSafeInteger(coinCost) || coinCost < 0 || !Number.isSafeInteger(zenCost) || zenCost < 0) {
+      await client.query('ROLLBACK')
+      return { ok: false, reason: 'invalid_price' }
+    }
+    const player = playerResult.rows[0]
+    const coinBalance = BigInt(player.coins || 0)
+    const zenBalance = BigInt(player.zen || 0)
+    if (coinBalance < BigInt(coinCost)) { await client.query('ROLLBACK'); return { ok: false, reason: 'coins', required: coinCost, balance: coinBalance.toString() } }
+    if (zenBalance < BigInt(zenCost)) { await client.query('ROLLBACK'); return { ok: false, reason: 'zen', required: zenCost, balance: zenBalance.toString() } }
+    if (coinCost || zenCost) {
+      await client.query('UPDATE axyon_players SET coins=coins-$2::bigint,zen=zen-$3::bigint,updated_at=NOW() WHERE user_id=$1',
+        [storedOwnerId, String(coinCost), String(zenCost)])
+    }
+    const slotResult = await client.query('SELECT COALESCE(MAX(slot),0)+1 AS next FROM axyon_cards WHERE owner_id=$1', [storedOwnerId])
     const slot = Number(slotResult.rows[0].next)
     const weapon = (data.weapons || []).map(x => x.name).join(', ')
     const ability = (data.abilities || []).map(x => x.name).join(', ')
     const abilityDamage = (data.abilities || []).reduce((n, x) => n + (Number(x.damage) || 0), 0)
-    await client.query('INSERT INTO axyon_card_studio_claims(card_id,user_id) VALUES($1,$2)', [drop.id, ownerId])
+    await client.query('INSERT INTO axyon_card_studio_claims(card_id,user_id) VALUES($1,$2)', [drop.id, storedOwnerId])
     const card = await client.query(`INSERT INTO axyon_cards(owner_id,slot,card_type,series,name,weapon,damage,ability,ability_damage,rating,claimed,expires_at,image_url,image_data,renderer,source_url,source_artist,drop_code)
       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,TRUE,$11,$12,$13,$14,$12,'',$15) RETURNING *`,
-    [ownerId, slot, data.cardType || 'character', [data.version, data.arc].filter(Boolean).join(' • '), data.name, weapon, Number(data.baseDamage) || 0, ability, abilityDamage, Math.max(1, Math.min(6, Number(data.rarity) || 1)), data.expiresAt || null, drop.artwork_url || '', drop.rendered_data, ['old-gen', 'ai-custom'].includes(String(data.renderer)) ? data.renderer : 'old-gen', code])
+    [storedOwnerId, slot, data.cardType || 'character', [data.version, data.arc].filter(Boolean).join(' • '), data.name, weapon, Number(data.baseDamage) || 0, ability, abilityDamage, Math.max(1, Math.min(6, Number(data.rarity) || 1)), data.expiresAt || null, drop.artwork_url || '', drop.rendered_data, ['old-gen', 'ai-custom'].includes(String(data.renderer)) ? data.renderer : 'old-gen', code])
     const count = await client.query('UPDATE axyon_card_studio SET claim_count=claim_count+1 WHERE id=$1 RETURNING claim_count', [drop.id])
     await client.query('COMMIT')
     return { ok: true, card: card.rows[0], slot, claimed: Number(count.rows[0].claim_count), limit, paidCoins: coinCost, paidZen: zenCost }
@@ -1986,21 +2046,64 @@ async function updateParty (id, members, status, invited = null, ready = null, s
   return r.rows[0] || null
 }
 
-async function partyForUser (groupJid, userId) {
+async function partyIdentityCandidates (userIds) {
+  const requested = [...new Set((Array.isArray(userIds) ? userIds : [userIds]).filter(Boolean).map(String))]
+  const candidates = new Set(requested)
+  for (const id of requested) {
+    const storedId = await resolvePlayerStorageId(id)
+    if (!storedId) continue
+    candidates.add(String(storedId))
+    const aliases = await db().query('SELECT alias_id FROM axyon_player_identity_aliases WHERE player_user_id=$1', [storedId])
+    for (const row of aliases.rows) candidates.add(String(row.alias_id))
+  }
+  return [...candidates]
+}
+
+async function partiesForUser (groupJid, userIds) {
   await ensureSchema()
-  const requestedId = String(userId)
-  const storedId = await resolvePlayerStorageId(requestedId)
-  const aliases = storedId
-    ? (await db().query('SELECT alias_id FROM axyon_player_identity_aliases WHERE player_user_id=$1', [storedId])).rows.map(row => row.alias_id)
-    : []
-  const candidates = [...new Set([requestedId, storedId, ...aliases].filter(Boolean).map(String))]
+  const candidates = await partyIdentityCandidates(userIds)
+  if (!candidates.length) return []
   return (await db().query(
     `SELECT * FROM axyon_parties
-       WHERE group_jid=$1 AND status IN ('open','started','battling')
-         AND EXISTS (SELECT 1 FROM jsonb_array_elements_text(members) member_id WHERE member_id=ANY($2::text[]))
-       ORDER BY id DESC LIMIT 1`,
+       WHERE group_jid=$1 AND (
+         (status IN ('open','started','battling') AND (leader=ANY($2::text[]) OR EXISTS (
+           SELECT 1 FROM jsonb_array_elements_text(members) member_id WHERE member_id=ANY($2::text[])
+         )))
+         OR COALESCE(state->'floorBattle'->'players','{}'::jsonb) ?| $2::text[]
+         OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(COALESCE(state->'floorBattle'->'memberIds','[]'::jsonb)) member_id WHERE member_id=ANY($2::text[]))
+         OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(COALESCE(state->'floorBattle'->'turnOrder','[]'::jsonb)) member_id WHERE member_id=ANY($2::text[]))
+       )
+       ORDER BY id DESC`,
     [String(groupJid), candidates]
-  )).rows[0] || null
+  )).rows
+}
+
+async function partyForUser (groupJid, userId) {
+  return (await partiesForUser(groupJid, [userId]))[0] || null
+}
+
+/** Remove departing identities from the persisted party-combat snapshot. */
+function removePartyUsersFromState (rawState, userIds) {
+  const state = rawState && typeof rawState === 'object' && !Array.isArray(rawState) ? { ...rawState } : {}
+  const removed = new Set((userIds || []).map(String))
+  const source = state.floorBattle
+  if (!source || typeof source !== 'object') return state
+  const battle = { ...source }
+  const players = { ...(battle.players || {}) }
+  for (const id of removed) delete players[id]
+  battle.players = players
+  const memberIds = (battle.memberIds || Object.keys(source.players || {})).map(String).filter(id => !removed.has(id))
+  const turnOrder = (battle.turnOrder || memberIds).map(String).filter(id => !removed.has(id))
+  battle.memberIds = memberIds
+  battle.turnOrder = turnOrder
+  battle.retreats = [...new Set([...(battle.retreats || []).map(String), ...removed])]
+  const currentOrder = source.turnOrder || source.memberIds || []
+  const previousActor = String(currentOrder[Number(source.turnIndex) || 0] || '')
+  battle.turnIndex = previousActor && turnOrder.includes(previousActor) ? turnOrder.indexOf(previousActor) : 0
+  const active = turnOrder.filter(id => !battle.retreats.includes(id) && (players[id]?.hp == null || Number(players[id].hp) > 0))
+  if (!active.length) { battle.completed = true; battle.result = 'retreated' }
+  state.floorBattle = battle
+  return state
 }
 
 async function mutateParty (id, mutate) {
@@ -2820,6 +2923,7 @@ module.exports = {
   resolvePlayerStorageId,
   savePlayer,
   grantStatPoints,
+  transferCurrency,
   allocateStatPoints,
   rollDay,
   resetPlayer,
@@ -2900,6 +3004,9 @@ module.exports = {
   openParty,
   updateParty,
   partyForUser,
+  partiesForUser,
+  playerIdentityCandidates: partyIdentityCandidates,
+  removePartyUsersFromState,
   mutateParty,
   createRoom,
   room,
