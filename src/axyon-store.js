@@ -145,6 +145,7 @@ async function ensureSchema () {
       grade INT NOT NULL DEFAULT 1,
       xp INT NOT NULL DEFAULT 0,
       xp_total BIGINT NOT NULL DEFAULT 0,
+      stat_points INT NOT NULL DEFAULT 0,
       zen BIGINT NOT NULL DEFAULT 0,
       coins BIGINT NOT NULL DEFAULT 0,
       hp INT NOT NULL DEFAULT 100,
@@ -187,6 +188,7 @@ async function ensureSchema () {
     CREATE INDEX IF NOT EXISTS axyon_player_identity_aliases_player ON axyon_player_identity_aliases(player_user_id);
 
     ALTER TABLE axyon_players ADD COLUMN IF NOT EXISTS xp_total BIGINT NOT NULL DEFAULT 0;
+    ALTER TABLE axyon_players ADD COLUMN IF NOT EXISTS stat_points INT NOT NULL DEFAULT 0;
     -- Backfill lifetime XP once for existing hunters using the current level curve.
     UPDATE axyon_players SET xp_total =
       (100 * GREATEST(level - 1, 0) + 25 * GREATEST(level - 1, 0) * GREATEST(level, 0) + GREATEST(xp, 0))
@@ -804,6 +806,7 @@ function norm (r) {
     grade: Number(r.grade),
     xp: Number(r.xp),
     xpTotal: Number(r.xp_total ?? 0),
+    statPoints: Number(r.stat_points ?? 0),
     zen: Number(r.zen),
     coins: Number(r.coins),
     hp: Number(r.hp),
@@ -982,7 +985,7 @@ async function savePlayer (p) {
        battles_since_rest=$20,zen_today=$21,xp_today=$22,training_xp_today=$23,training_uses_today=$24,
        day_key=$25,class=$26,class_moves_used=$27,heal_uses=$28,card_uses=$29,last_daily=$30,
        str=$31,per=$32,sta=$33,vit=$34,fatigue=$35,fatigue_updated_at=COALESCE($36::timestamptz,NOW()),
-       max_mp=$37,mp=$38,updated_at=NOW()
+       max_mp=$37,mp=$38,stat_points=$39,updated_at=NOW()
      WHERE user_id=$1 RETURNING *`,
     [p.userId, p.name, p.rank, p.level, p.grade, p.xp, Math.max(0, Math.floor(Number(p.xpTotal) || 0)), p.zen, p.coins,
       Math.max(0, Math.min(maxHpForLevel(p.level), Math.floor(Number(p.hp) || 0))),
@@ -992,8 +995,42 @@ async function savePlayer (p) {
       p.classMovesUsed, p.healUses, p.cardUses, p.lastDaily,
       Math.max(1, Number(p.str) || 5), Math.max(1, Number(p.per) || 5), Math.max(1, Number(p.sta) || 5), Math.max(1, Number(p.vit) || 5),
       Math.max(0, Math.min(100, Number(p.fatigue) || 0)), p.fatigueUpdatedAt || null,
-      Math.max(0, Math.floor(Number(p.maxMp) || 0)), Math.max(0, Math.min(Math.floor(Number(p.maxMp) || 0), Math.floor(Number(p.mp) || 0)))]
+      Math.max(0, Math.floor(Number(p.maxMp) || 0)), Math.max(0, Math.min(Math.floor(Number(p.maxMp) || 0), Math.floor(Number(p.mp) || 0))), Math.max(0, Math.floor(Number(p.statPoints) || 0))]
   )
+  return norm(r.rows[0])
+}
+
+/** Add unspent level-up/admin stat points without overwriting other progression. */
+async function grantStatPoints (userId, amount) {
+  await ensureSchema()
+  const n = Math.floor(Number(amount) || 0)
+  if (!Number.isSafeInteger(n) || n < 1 || n > 1000000000) throw new Error('Point amount must be a whole number from 1 to 1,000,000,000.')
+  const r = await db().query(
+    'UPDATE axyon_players SET stat_points=stat_points+$2,updated_at=NOW() WHERE user_id=$1 RETURNING *',
+    [String(userId), n]
+  )
+  if (!r.rowCount) throw new Error('Player not found.')
+  return norm(r.rows[0])
+}
+
+/** Atomically spend unallocated points on one supported permanent stat. */
+async function allocateStatPoints (userId, stat, amount) {
+  const columns = { atk: 'atk', def: 'def', spd: 'spd', str: 'str', per: 'per', sta: 'sta', vit: 'vit' }
+  const column = columns[String(stat || '').toLowerCase()]
+  const n = Math.floor(Number(amount) || 0)
+  if (!column) throw new Error('Choose ATK, DEF, SPD, STR, PER, STA or VIT.')
+  if (!Number.isSafeInteger(n) || n < 1 || n > 1000000000) throw new Error('Choose a whole number from 1 to 1,000,000,000 points.')
+  await ensureSchema()
+  const r = await db().query(
+    `UPDATE axyon_players SET ${column}=${column}+$2,stat_points=stat_points-$2,updated_at=NOW()
+      WHERE user_id=$1 AND stat_points >= $2 RETURNING *`,
+    [String(userId), n]
+  )
+  if (!r.rowCount) {
+    const p = await player(userId)
+    if (!p) throw new Error('Player not found.')
+    throw new Error(`You have ${p.statPoints || 0} unspent stat points, not ${n}.`)
+  }
   return norm(r.rows[0])
 }
 
@@ -1007,7 +1044,7 @@ function rollDay (p) {
 async function resetPlayer (userId) {
   await ensureSchema()
   const r = await db().query(
-    `UPDATE axyon_players SET rank='E',level=1,grade=1,xp=0,xp_total=0,zen=0,coins=0,hp=$2,max_hp=$2,atk=$3,def=$4,spd=$5,
+    `UPDATE axyon_players SET rank='E',level=1,grade=1,xp=0,xp_total=0,stat_points=0,zen=0,coins=0,hp=$2,max_hp=$2,atk=$3,def=$4,spd=$5,
        str=5,per=5,sta=5,vit=5,fatigue=0,fatigue_updated_at=NOW(),
        mp=0,max_mp=0,power_energy=$6,max_power_energy=$6,stage=1,wins=0,losses=0,zen_today=0,xp_today=0,day_key=$7,
        class_moves_used=0,heal_uses=0,card_uses=0,battles_since_rest=0,training_xp_today=0,training_uses_today=0,updated_at=NOW()
@@ -1743,6 +1780,11 @@ function armorTier (tier) {
   return ARMOR_TIERS.find(t => Number(t.tier) === Number(tier)) || null
 }
 
+function armorMaxTierForRank (rank) {
+  const index = RANKS.indexOf(String(rank || 'E'))
+  return Math.min(ARMOR_TIERS.length, Math.max(1, index + 1))
+}
+
 function mapArmor (r) {
   if (!r) return null
   return {
@@ -1768,13 +1810,11 @@ async function armorFor (userId) {
 /** The suit currently worn, or null. */
 async function equippedArmor (userId) {
   await ensureSchema()
-  // Owned/equipped records are retained below level 50, but are dormant:
-  // they cannot absorb damage until the player reaches the unlock level.
+  // Rank gates purchases; previously purchased armor remains usable.
   const r = await db().query(
     `SELECT a.* FROM axyon_armor a
        JOIN axyon_players p ON p.user_id=a.user_id
       WHERE a.user_id=$1 AND a.equipped=TRUE AND a.broken=FALSE
-        AND p.level>=50
       LIMIT 1`,
     [String(userId)]
   )
@@ -1792,9 +1832,10 @@ async function buyArmor (userId, tier) {
   const client = await db().connect()
   try {
     await client.query('BEGIN')
-    const p = await client.query('SELECT level,zen FROM axyon_players WHERE user_id=$1 FOR UPDATE', [String(userId)])
+    const p = await client.query('SELECT rank,zen FROM axyon_players WHERE user_id=$1 FOR UPDATE', [String(userId)])
     if (!p.rows.length) throw new Error('Player not found.')
-    if (Number(p.rows[0].level) < 50) throw new Error('Armor unlocks at level 50. Your owned armor will be preserved until then.')
+    const maxTier = armorMaxTierForRank(p.rows[0].rank)
+    if (spec.tier > maxTier) throw new Error(`Tier ${spec.tier} armor is locked. Rank ${RANKS[maxTier - 1]} is required (your rank: ${p.rows[0].rank || 'E'}).`)
     const zen = Number(p.rows[0].zen || 0)
     if (zen < spec.zen) throw new Error(`Not enough Zen. Tier ${spec.tier} costs ${spec.zen.toLocaleString('en-US')} Zen.`)
     await client.query('UPDATE axyon_players SET zen=zen-$2, updated_at=NOW() WHERE user_id=$1', [String(userId), spec.zen])
@@ -1819,9 +1860,8 @@ async function equipArmor (userId, armorId) {
   const client = await db().connect()
   try {
     await client.query('BEGIN')
-    const player = await client.query('SELECT level FROM axyon_players WHERE user_id=$1 FOR UPDATE', [String(userId)])
+    const player = await client.query('SELECT rank FROM axyon_players WHERE user_id=$1 FOR UPDATE', [String(userId)])
     if (!player.rows.length) throw new Error('Player not found.')
-    if (Number(player.rows[0].level) < 50) throw new Error('Armor unlocks at level 50. Your owned armor is preserved and will become usable when you reach level 50.')
     const r = await client.query('SELECT * FROM axyon_armor WHERE id=$1 AND user_id=$2 FOR UPDATE', [Number(armorId), String(userId)])
     const suit = r.rows[0]
     if (!suit) throw new Error('You do not own that armor.')
@@ -1891,7 +1931,7 @@ async function wearArmor (userId, points = 1) {
             equipped=(GREATEST(0, durability-$2) > 0),
             updated_at=NOW()
       WHERE user_id=$1 AND equipped=TRUE AND broken=FALSE
-        AND EXISTS (SELECT 1 FROM axyon_players p WHERE p.user_id=$1 AND p.level>=50)
+
       RETURNING *`,
     [String(userId), Math.max(1, Number(points) || 1)]
   )
@@ -1974,11 +2014,11 @@ async function mutateParty (id, mutate) {
     const next = await mutate({ ...current })
     if (!next) { await client.query('ROLLBACK'); return null }
     const updated = await client.query(
-      `UPDATE axyon_parties SET members=$2::jsonb,status=$3,invited=$4::jsonb,ready=$5::jsonb,state=$6::jsonb
+      `UPDATE axyon_parties SET leader=$7,members=$2::jsonb,status=$3,invited=$4::jsonb,ready=$5::jsonb,state=$6::jsonb
        WHERE id=$1 RETURNING *`,
       [Number(id), JSON.stringify(next.members ?? current.members ?? []), String(next.status ?? current.status),
         JSON.stringify(next.invited ?? current.invited ?? []), JSON.stringify(next.ready ?? current.ready ?? []),
-        JSON.stringify(next.state ?? current.state ?? {})]
+        JSON.stringify(next.state ?? current.state ?? {}), String(next.leader ?? current.leader)]
     )
     await client.query('COMMIT')
     return updated.rows[0] || null
@@ -2026,13 +2066,15 @@ async function updateRoom (roomKey, patch) {
        state=COALESCE($6::jsonb,state),
        result=COALESCE($7,result),
        entry_requirements=COALESCE($8::jsonb,entry_requirements),
+       owner_id=COALESCE($9,owner_id),
        last_activity=NOW()
      WHERE room_key=$1 RETURNING *`,
     [roomKey, patch.status ?? null, patch.privacy ?? null, patch.capacity ?? null,
       patch.participants ? JSON.stringify(patch.participants) : null,
       patch.state ? JSON.stringify(patch.state) : null,
       patch.result ?? null,
-      patch.entryRequirements ? JSON.stringify(patch.entryRequirements) : null]
+      patch.entryRequirements ? JSON.stringify(patch.entryRequirements) : null,
+      patch.ownerId ?? null]
   )
   return r.rows[0] || null
 }
@@ -2777,6 +2819,8 @@ module.exports = {
   linkPlayerAliases,
   resolvePlayerStorageId,
   savePlayer,
+  grantStatPoints,
+  allocateStatPoints,
   rollDay,
   resetPlayer,
   resetAllPlayers,
@@ -2842,6 +2886,7 @@ module.exports = {
   clearVisual,
   ARMOR_TIERS,
   armorTier,
+  armorMaxTierForRank,
   armorFor,
   equippedArmor,
   buyArmor,

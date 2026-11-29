@@ -67,7 +67,10 @@ const SELF_HEAL_HP = 10
 const TRAINING_COST = 250
 const TRAINING_XP_PER_USE = 5
 const TRAINING_XP_DAILY_CAP = 25
-const TRAINING_USES_DAILY_CAP = 5
+function trainingUsesCapForRank (rank) {
+  const index = Math.max(0, store.RANKS.indexOf(String(rank || 'E')))
+  return (index + 1) * 5
+}
 const HEAVY_ATTACK_ENERGY = 15
 const HEAVY_ATTACK_MULTIPLIER = 1.65
 const PHYSICAL_ENERGY_COSTS = Object.freeze({ attack: 5, heavy: HEAVY_ATTACK_ENERGY, block: 5, guard: 5, dodge: 8 })
@@ -114,7 +117,8 @@ function applyProgress (p, { xp = 0, zen = 0, coins = 0 } = {}) {
   while (p.xp >= store.xpNeed(p.level) && guard++ < 500) {
     p.xp -= store.xpNeed(p.level)
     p.level += 1
-    events.push({ type: 'level', level: p.level })
+    p.statPoints = Math.max(0, Number(p.statPoints) || 0) + 5
+    events.push({ type: 'level', level: p.level, statPoints: 5, unspentStatPoints: p.statPoints })
   }
 
   p.maxMp = mpCapacityForLevel(p.level)
@@ -722,20 +726,21 @@ function createAxyon ({ economy, logger, sendButtons } = {}) {
       return send(sock, ctx.jid, m, '🏋️ Training is only available outside active battles.')
     }
     if (await store.getBattle(ctx.userId) || await store.activeDuelForUser(ctx.userId).catch(() => null)) return send(sock, ctx.jid, m, '⛔ You cannot train during an active battle.')
+    const trainingUsesCap = trainingUsesCapForRank(p.rank)
     const stat = String(requestedStat || '').trim().toLowerCase()
     const labels = { atk: 'ATK', attack: 'ATK', def: 'DEF', defence: 'DEF', defense: 'DEF', spd: 'SPD', speed: 'SPD', str: 'STR', strength: 'STR', per: 'PER', perception: 'PER', sta: 'STA', stamina: 'STA', vit: 'VIT', vitality: 'VIT' }
     const key = ({ ATK: 'atk', DEF: 'def', SPD: 'spd', STR: 'str', PER: 'per', STA: 'sta', VIT: 'vit' })[labels[stat]]
-    if (!key) return send(sock, ctx.jid, m, `Usage: *${ctx.prefix}train <atk|def|spd|str|per|sta|vit>*\nSTR boosts physical force · PER and SPD improve dodging · STA reduces fatigue gain · VIT improves recovery.\nCost: *${TRAINING_COST} Coins* · Reward: *${TRAINING_XP_PER_USE} XP* (up to *${TRAINING_USES_DAILY_CAP} trainings / ${TRAINING_XP_DAILY_CAP} training XP per day).`)
+    if (!key) return send(sock, ctx.jid, m, `Usage: *${ctx.prefix}train <atk|def|spd|str|per|sta|vit>*\nSTR boosts physical force · PER and SPD improve dodging · STA reduces fatigue gain · VIT improves recovery.\nCost: *${TRAINING_COST} Coins* · Reward: *${TRAINING_XP_PER_USE} XP* (up to *${trainingUsesCap} trainings / ${TRAINING_XP_DAILY_CAP} training XP per day).`)
 
     const result = await store.trainPlayer(ctx.userId, key, {
       cost: TRAINING_COST,
       xp: TRAINING_XP_PER_USE,
       trainingXpCap: TRAINING_XP_DAILY_CAP,
-      trainingUsesCap: TRAINING_USES_DAILY_CAP
+      trainingUsesCap
     })
     if (!result.ok) {
       if (result.reason === 'coins') return send(sock, ctx.jid, m, `💎 *NOT ENOUGH COINS*\n\nTraining costs *${TRAINING_COST} Coins*. You have *${fmt(result.coins)}*.`)
-      if (result.reason === 'daily_cap') return send(sock, ctx.jid, m, `⏳ *TRAINING LIMIT REACHED*\n\nYou can train *${TRAINING_USES_DAILY_CAP} times per day*, earning up to *${TRAINING_XP_DAILY_CAP} XP*. Resets at 00:00 UTC.`)
+      if (result.reason === 'daily_cap') return send(sock, ctx.jid, m, `⏳ *TRAINING LIMIT REACHED*\n\nYou can train *${trainingUsesCap} times per day*, earning up to *${TRAINING_XP_DAILY_CAP} XP*. Resets at 00:00 UTC.`)
       if (result.reason === 'player') return arise(sock, m, ctx)
       if (result.reason === 'stat_cap') return send(sock, ctx.jid, m, `${labels[stat]} has reached its training cap of *100*.`)
       return send(sock, ctx.jid, m, 'That training option is unavailable.')
@@ -762,7 +767,7 @@ function createAxyon ({ economy, logger, sendButtons } = {}) {
       `${WATERMARK}`, '', '🏋️ *TRAINING COMPLETE*', '',
       `⚔️ ${labels[stat]} *${statValue}*  (+1)`,
       `💎 -${TRAINING_COST} Coins`, xpNote,
-      `Training today: *${result.trainingUsesToday}/${TRAINING_USES_DAILY_CAP}* · XP: *${result.trainingXpToday}/${TRAINING_XP_DAILY_CAP}*`,
+      `Training today: *${result.trainingUsesToday}/${trainingUsesCap}* · XP: *${result.trainingXpToday}/${TRAINING_XP_DAILY_CAP}*`,
       comboDiscovery ? `\n🔓 *NEW COMBO DISCOVERED*\n${comboCatalog.get(comboDiscovery.combo_key)?.name || comboDiscovery.combo_key}\nView it with *${ctx.prefix}cc*.` : '',
       events ? `\n${events}` : ''
     ].filter(Boolean).join('\n'))
@@ -1985,7 +1990,7 @@ function createAxyon ({ economy, logger, sendButtons } = {}) {
       await store.log(winnerId, 'duel_win', String(d.id), { opponent: losingId, xp, zen, coins })
       await store.log(losingId, 'duel_loss', String(d.id), { opponent: winnerId })
       await demoteDuelPlayers(sock, d)
-      const ups = events.filter(x => x.type === 'level' || x.type === 'rank').map(x => x.type === 'level' ? `⬆️ Lv. ${x.level}` : `🏅 ${x.rank}`).join(' · ')
+      const ups = events.filter(x => x.type === 'level' || x.type === 'rank').map(x => x.type === 'level' ? `⬆️ Lv. ${x.level} (+5 stat points)` : `🏅 ${x.rank}`).join(' · ')
       return send(sock, ctx.jid, m, [
         `${WATERMARK}`, '', '🏆 *DUEL COMPLETE*', '',
         `👑 *${rewarded.name}* defeats *${loser.name}*.`,
@@ -2115,7 +2120,7 @@ function createAxyon ({ economy, logger, sendButtons } = {}) {
       }
       await store.log(ctx.userId, 'battle_win', b.enemy.name, { xp, zen, coins, ordinal: b.ordinal })
 
-      const notes = events.map(e => e.type === 'level' ? `\u2b06\ufe0f Level *${e.level}*`
+      const notes = events.map(e => e.type === 'level' ? `\u2b06\ufe0f Level *${e.level}* · +5 stat points`
         : e.type === 'grade' ? `\ud83c\udf1f Grade *${e.grade}* \u2014 +\u2694\ufe0f${e.atk}`
           : `\ud83d\udc51 Rank up \u2192 *${e.rank}* \u2022 Power Energy restored to *${e.powerEnergy}*`)
 
@@ -2499,12 +2504,12 @@ function createAxyon ({ economy, logger, sendButtons } = {}) {
     classSheet,
     cardPanel, cardDetail, equipCard, unequipCard, cardSlots, cardAbilities, claimCard, claimDrop, beginDuel, answerDuel, daily, zenWallet, play,
     helpPage, helpAll, helpButtons, helpCommand,
-    applyProgress, powerEnergyForRank, buildEnemy, profileCard, battleCard, battleInfoCard, equippedComboPowerBonus
+    applyProgress, powerEnergyForRank, trainingUsesCapForRank, buildEnemy, profileCard, battleCard, battleInfoCard, equippedComboPowerBonus
   }
 }
 
 module.exports = {
-  createAxyon, applyProgress, buildEnemy, playerHit, enemyHit,
+  createAxyon, applyProgress, trainingUsesCapForRank, buildEnemy, playerHit, enemyHit,
   powerEnergyForRank, profileCard, battleCard, battleInfoCard, combatMechanics, equippedComboPowerBonus,
   CLASSES, CLASS_MOVES, MODES, WATERMARK
 }

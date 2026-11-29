@@ -19,7 +19,7 @@ function rendererFor (key, fallback = 'old-gen') {
   return renderers.find(item => item.key === String(key || '').toLowerCase()) || renderers.find(item => item.key === fallback) || renderers[0]
 }
 
-const AUTO_INTERVAL_MS = 6 * 60 * 60 * 1000
+const AUTO_INTERVAL_MS = 60 * 60 * 1000
 // Generated drops default to a 30-day validity window; set 0 for permanent.
 const CARD_VALIDITY_DAYS = process.env.AXYON_CARD_VALIDITY_DAYS == null
   ? 30
@@ -290,7 +290,7 @@ async function createAndBroadcast (sock, options = {}) {
     }
     const updateProgress = async text => {
       for (const [jid, key] of progressMessages) {
-        try { await sock.sendMessage(jid, { text }, { edit: key }) } catch { /* progress is best-effort; final card still sends */ }
+        try { await sock.sendMessage(jid, { text, edit: key }) } catch { /* progress is best-effort; final card still sends */ }
       }
     }
 

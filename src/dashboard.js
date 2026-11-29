@@ -706,7 +706,7 @@ function createDashboard ({ sessions, database, lease, logger }) {
           const source = String(payload.source || 'studio')
           const id = Number(payload.id)
           if (!Number.isSafeInteger(id) || id < 1 || !['studio', 'drop'].includes(source)) { json(res, 400, {ok:false,error:'Choose a valid existing card.'}); return true }
-          const input = normalizeStudioInput(payload.fields || {})
+          const input = normalizeStudioInput(payload.fields || payload)
           const { art, rendered } = await renderStudioCard(input)
           const weapon = input.weapons.map(x => x.name).join(', ') || '—'
           const ability = input.abilities.map(x => x.name).join(', ') || '—'

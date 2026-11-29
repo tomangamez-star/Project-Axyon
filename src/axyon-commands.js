@@ -43,7 +43,7 @@ function withTimeout (promise, ms) {
 }
 
 /* Commands that must work before a player has registered. */
-const OPEN_BEFORE_ARISE = new Set(['arise', 'help', 'ping', 'register', 'group', 'unregister', 'groups', 'prefix', 'numbers', 'rhm', 'stage', 'flooradmin', 'modes', 'visual', 'economy', 'reset', 'grantcard', 'spawncard', 'cardadmin', 'classadmin', 'top', 'story', 'aura', 'feedback', 'room', 'roomtype', 'mode', 'modes', 'collab', 'purge', 'resetall', 'givezen', 'takezen', 'givecoins', 'takecoins', 'setlevel', 'setrank', 'setgrade', 'setwins', 'cc'])
+const OPEN_BEFORE_ARISE = new Set(['arise', 'help', 'ping', 'register', 'group', 'unregister', 'groups', 'prefix', 'numbers', 'rhm', 'stage', 'flooradmin', 'modes', 'visual', 'economy', 'reset', 'grantcard', 'spawncard', 'cardadmin', 'classadmin', 'top', 'story', 'aura', 'feedback', 'room', 'roomtype', 'mode', 'modes', 'collab', 'purge', 'resetall', 'givezen', 'takezen', 'givecoins', 'takecoins', 'setlevel', 'setrank', 'setgrade', 'setwins', 'givepoints', 'cc'])
 
 const MODE_LIST = {
   duel: { name: 'Duel', blurb: 'One player against another player.' },
@@ -81,8 +81,9 @@ function createCommands ({ axyon, economy, logger, ai }) {
 
   async function activeRoomFor (ctx) {
     const rows = await store.roomsFor(ctx.jid).catch(() => [])
+    const ids = new Set([String(ctx.userId), ...(ctx.userAliases || []).map(String)])
     return rows.find(room => !['completed', 'cancelled', 'expired'].includes(String(room.status)) &&
-      Array.isArray(room.participants) && room.participants.some(part => String(part.userId) === String(ctx.userId))) || null
+      Array.isArray(room.participants) && room.participants.some(part => ids.has(String(part.userId)))) || null
   }
 
   function adventureModeForRoom (room) {
@@ -253,6 +254,15 @@ Reason: ${lock.reason}` : ''}`)
       return axyon.send(sock, ctx.jid, message, `${W}\n\n✅ *${isGive ? 'CURRENCY GRANTED' : 'CURRENCY SUBTRACTED'}*\n\nPlayer: *${player.name || target}*\n${isZen ? '💰 Zen' : '💎 Coins'}: *${fmt(before)} → ${fmt(player[field])}*`)
     }
 
+    if (action === 'givepoints') {
+      if (amount == null || amount < 1 || !Number.isSafeInteger(amount)) {
+        return axyon.send(sock, ctx.jid, message, `Usage: *${ctx.prefix}givepoints @player <amount>* (or reply to their message).`)
+      }
+      const updated = await store.grantStatPoints(target, amount)
+      await store.log(ctx.userId, 'givepoints', target, { amount, after: updated.statPoints })
+      return axyon.send(sock, ctx.jid, message, `${W}\n\n✅ *STAT POINTS GRANTED*\n\nPlayer: *${updated.name || target}*\nGranted: *+${fmt(amount)}*\nUnspent points: *${fmt(updated.statPoints)}*`)
+    }
+
     const before = { level: player.level, rank: player.rank, grade: player.grade, wins: player.wins }
     if (action === 'setlevel') {
       if (amount == null || amount < 1 || amount > 999) return axyon.send(sock, ctx.jid, message, `Usage: *${ctx.prefix}setlevel @player <1-999>*`)
@@ -278,7 +288,7 @@ Reason: ${lock.reason}` : ''}`)
     return axyon.send(sock, ctx.jid, message, `${W}\n\n✅ *PLAYER ${field.toUpperCase()} UPDATED*\n\nPlayer: *${player.name || target}*\nLevel *${player.level}* · Rank *${player.rank}* · Grade *${player.grade}* · Wins *${player.wins}*`)
   }
 
-  for (const action of ['givezen', 'takezen', 'givecoins', 'takecoins', 'setlevel', 'setrank', 'setgrade', 'setwins']) {
+  for (const action of ['givezen', 'takezen', 'givecoins', 'takecoins', 'givepoints', 'setlevel', 'setrank', 'setgrade', 'setwins']) {
     cmd(action, 'management', `{p}${action} @player <value>`, 'Owner-only player progression control. Mention a player or reply to their message.', async (sock, message, ctx, args, content) => ownerTargetCommand(sock, message, ctx, args, content, action))
   }
 
@@ -358,29 +368,30 @@ Reason: ${lock.reason}` : ''}`)
     const send = txt => axyon.send(s, ctx.jid, m, txt)
 
     if (sub === 'shop' || sub === 'list' || sub === 'tiers') {
-      const rows = store.ARMOR_TIERS.map(t =>
-        `*TIER ${t.tier}*\n  Protection ${T.b(String(t.protection))} · ${t.zen.toLocaleString('en-US')} Zen · ${t.durability} durability`)
-      return send([W, '', '🛡️ *ARMOR SHOP*', '', '🔒 Armor unlocks at *Level 50*. Owned armor is preserved while locked.', '', ...rows, '', `Buy with *${ctx.prefix}armor buy <tier>*`].join('\n'))
+      const player = await store.player(ctx.userId)
+      const maxTier = store.armorMaxTierForRank(player?.rank || 'E')
+      const rows = store.ARMOR_TIERS.map(t => {
+        const requiredRank = store.RANKS[Math.min(t.tier - 1, store.RANKS.length - 1)]
+        const unlocked = t.tier <= maxTier
+        return `${unlocked ? '🔓' : '🔒'} *TIER ${t.tier}* · ${requiredRank} Rank\n  Protection ${T.b(String(t.protection))} · ${t.zen.toLocaleString('en-US')} Zen · ${t.durability} durability`
+      })
+      return send([W, '', '🛡️ *ARMOR SHOP*', '', `Your rank: *${player?.rank || 'E'}* · Highest unlocked: *Tier ${maxTier}*`, '', ...rows, '', `Buy with *${ctx.prefix}armor buy <tier>*`].join('\n'))
     }
 
     if (sub === 'status' || sub === 'info') {
-      const player = await store.player(ctx.userId)
-      const locked = Number(player?.level || 1) < 50
       const suit = await store.equippedArmor(ctx.userId)
       const all = await store.armorFor(ctx.userId)
-      if (!all.length) return send(`🛡️ You own no armor. Browse *${ctx.prefix}armor shop* and buy a tier after reaching Level 50.`)
-      const worn = locked
-        ? '*LOCKED* — Armor is inactive until Level 50. Any equipped suit is preserved and will reactivate when you reach Level 50.'
-        : suit
-          ? `*WORN* — Tier ${suit.tier} · Protection ${T.b(String(suit.protection))}\nDurability ${suit.durability}/${suit.maxDurability}`
-          : '*WORN* — nothing equipped'
-      const owned = all.map(a => `• #${a.id} Tier ${a.tier} — ${a.durability}/${a.maxDurability} · ${a.broken ? '💀 broken' : a.equipped ? (locked ? '🔒 equipped, inactive' : '✅ worn') : 'stored'}`)
+      if (!all.length) return send(`🛡️ You own no armor. Browse *${ctx.prefix}armor shop* to see the tiers unlocked by your rank.`)
+      const worn = suit
+        ? `*WORN* — Tier ${suit.tier} · Protection ${T.b(String(suit.protection))}\nDurability ${suit.durability}/${suit.maxDurability}`
+        : '*WORN* — nothing equipped'
+      const owned = all.map(a => `• #${a.id} Tier ${a.tier} — ${a.durability}/${a.maxDurability} · ${a.broken ? '💀 broken' : a.equipped ? '✅ worn' : 'stored'}`)
       return send([W, '', '🛡️ *ARMOR STATUS*', '', worn, '', '*OWNED*', ...owned].join('\n'))
     }
 
     if (sub === 'buy' || sub === 'purchase') {
       const tier = parseNum(args[1])
-      if (!tier) return send(`Usage: *${ctx.prefix}armor buy <1-5>* — see *${ctx.prefix}armor shop* for prices.`)
+      if (!tier) return send(`Usage: *${ctx.prefix}armor buy <1-5>* — your rank determines which tiers are unlocked.`)
       try {
         const suit = await store.buyArmor(ctx.userId, tier)
         return send(`🛡️ *ARMOR ACQUIRED*\n\nTier ${suit.tier} · Protection ${T.b(String(suit.protection))}\nDurability ${suit.durability}/${suit.maxDurability}\n\nWear it with *${ctx.prefix}armor equip ${suit.id}*.`)
@@ -896,6 +907,44 @@ Recipe: *${combos.formatRecipe(combo, ctx.prefix)}*` : `✅ ${row.combo_key}`
       return axyon.send(s, ctx.jid, m, `${W}\n\n✅ *JOINED PARTY*\n\n*${player.name || ctx.userId}* joined.\nMembers: *${members.length}/${partyCapacity}*`)
     }
 
+    if (sub === 'leave') {
+      const active = await activeRoomFor(ctx)
+      if (active?.entry_requirements?.partyId) {
+        const leavingIds = new Set([String(ctx.userId), ...(ctx.userAliases || []).map(String)])
+        const participants = (active.participants || []).filter(part => !leavingIds.has(String(part.userId)))
+        if (participants.length === (active.participants || []).length) return axyon.send(s, ctx.jid, m, 'You are not listed in this party session.')
+        const ownerLeft = leavingIds.has(String(active.owner_id))
+        const nextOwner = ownerLeft ? (participants[0]?.userId || null) : active.owner_id
+        await store.updateRoom(active.room_key, {
+          participants: participants.map(part => ({
+            ...part,
+            role: ownerLeft ? (String(part.userId) === String(nextOwner) ? 'leader' : 'member') : part.role
+          })),
+          status: participants.length ? active.status : 'cancelled',
+          ownerId: ownerLeft ? (nextOwner || null) : null
+        })
+        const partyId = Number(active.entry_requirements?.partyId || 0)
+        if (partyId) {
+          await store.mutateParty(partyId, current => {
+            const members = (current.members || []).filter(id => !leavingIds.has(String(id)))
+            const invited = (current.invited || []).filter(id => !leavingIds.has(String(id)))
+            const ready = (current.ready || []).filter(id => !leavingIds.has(String(id)))
+            const state = { ...(current.state || {}) }
+            if (state.floorBattle) {
+              state.floorBattle = { ...state.floorBattle, retreats: [...new Set([...(state.floorBattle.retreats || []), ...leavingIds])] }
+            }
+            return {
+              ...current, members, invited, ready, state,
+              leader: leavingIds.has(String(current.leader)) ? (members[0] || current.leader) : current.leader,
+              status: members.length ? current.status : 'closed'
+            }
+          })
+        }
+        await store.log(ctx.userId, 'party_leave', active.room_key, { remaining: participants.length })
+        return axyon.send(s, ctx.jid, m, `👋 You left the party session. *${participants.length}* participant(s) remain. You can now start solo activities.`)
+      }
+    }
+
     if (!open) {
       const active = await activeRoomFor(ctx)
       if (active && ['story', 'continue', 'choose', 'explore', 'investigate', 'talk', 'recap', 'history', 'mission', 'objectives', 'map', 'chapter', 'floor', 'progress', 'discoveries', 'characters', 'save', 'logout', 'resume', 'rejoin', 'members', 'status', 'leader', 'waiting', 'leave', 'kick', 'disband'].includes(sub)) {
@@ -908,7 +957,6 @@ Recipe: *${combos.formatRecipe(combo, ctx.prefix)}*` : `✅ ${row.combo_key}`
         if (sub === 'login') return invokeLocal('login', s, m, ctx, ['multiplayer', String(args[1] || '')], {})
         if (sub === 'logout') return invokeLocal('logout', s, m, ctx, ['multiplayer'], {})
         if (sub === 'resume' || sub === 'rejoin') return invokeLocal('session', s, m, ctx, ['resume'], {})
-        if (sub === 'leave') return invokeLocal('room', s, m, ctx, ['leave', active.room_key], {})
         if (sub === 'kick') return invokeLocal('room', s, m, ctx, ['kick', active.room_key], content)
         if (sub === 'disband') return invokeLocal('room', s, m, ctx, ['close', active.room_key], {})
         if (sub === 'members' || sub === 'waiting' || sub === 'status' || sub === 'leader') return invokeLocal('session', s, m, ctx, ['members'], {})
@@ -987,9 +1035,15 @@ The shared session is open. Use *${ctx.prefix}session* to inspect it.`)
     if (sub === 'leave') {
       const members = (open.members || []).filter(x => !samePlayer(x))
       if (members.length === (open.members || []).length) return axyon.send(s, ctx.jid, m, 'You are not in this party.')
-      const ready = (open.ready || []).filter(id => members.includes(id))
-      await store.updateParty(open.id, members, members.length ? null : 'closed', open.invited || [], ready)
-      return axyon.send(s, ctx.jid, m, `👋 You left the party. *${members.length}* remain.`)
+      const invited = (open.invited || []).filter(id => !samePlayer(id))
+      const ready = (open.ready || []).filter(id => !samePlayer(id))
+      const leaderLeft = samePlayer(open.leader)
+      await store.mutateParty(open.id, current => ({
+        ...current, members, invited, ready,
+        leader: leaderLeft ? (members[0] || current.leader) : current.leader,
+        status: members.length ? current.status : 'closed'
+      }))
+      return axyon.send(s, ctx.jid, m, `👋 You left the party. *${members.length}* remain.${leaderLeft && members.length ? `\nNew leader: @${members[0].split('@')[0]}` : ''}`)
     }
     return axyon.send(s, ctx.jid, m, `⌘ *PARTY COMMANDS*
 
@@ -3646,6 +3700,23 @@ Start with *${ctx.prefix}guild squad start*.`)
   })
 
   /* ------------------------------------------------------- progression views */
+  cmd('statpoints', 'core', '{p}statpoints', 'Show your unspent level-up stat points.', async (s, m, ctx) => {
+    const p = await store.player(ctx.userId)
+    if (!p) return axyon.send(s, ctx.jid, m, `Use *${ctx.prefix}arise* first.`)
+    return axyon.send(s, ctx.jid, m, `${W}\n\n🎯 *UNSPENT STAT POINTS*\n\nAvailable: *${fmt(p.statPoints || 0)}*\n\nSpend them with *${ctx.prefix}allocate <atk|def|spd|str|per|sta|vit> <amount>*.\nEach new level grants *5 points*.`)
+  })
+  cmd('allocate', 'core', '{p}allocate <stat> <amount>', 'Spend unspent level-up points on a permanent stat.', async (s, m, ctx, args = []) => {
+    const stat = String(args[0] || '').toLowerCase()
+    const amount = parseNum(args[1])
+    try {
+      const p = await store.allocateStatPoints(ctx.userId, stat, amount)
+      const labels = { atk: 'ATK', def: 'DEF', spd: 'SPD', str: 'STR', per: 'PER', sta: 'STA', vit: 'VIT' }
+      return axyon.send(s, ctx.jid, m, `${W}\n\n✅ *STAT POINTS ALLOCATED*\n\n${labels[stat]}: *+${fmt(amount)}*\nUnspent points: *${fmt(p.statPoints)}*\n\nATK ${p.atk} · DEF ${p.def} · SPD ${p.spd}\nSTR ${p.str} · PER ${p.per} · STA ${p.sta} · VIT ${p.vit}`)
+    } catch (error) {
+      return axyon.send(s, ctx.jid, m, `❌ ${error.message}\nUsage: *${ctx.prefix}allocate <atk|def|spd|str|per|sta|vit> <amount>*`)
+    }
+  })
+
   cmd('xp', 'core', '{p}xp', 'Show level XP progress, lifetime XP and daily gains.', async (s, m, ctx) => {
     const p = await store.player(ctx.userId)
     if (!p) return axyon.send(s, ctx.jid, m, `Use *${ctx.prefix}arise* first.`)
@@ -3664,6 +3735,7 @@ Start with *${ctx.prefix}guild squad start*.`)
       W, '', '✨ *HUNTER EXPERIENCE*', '',
       `*${p.name || 'Hunter'}* · ${p.rank || 'E'} Rank`,
       `LEVEL *${p.level}*`,
+      `🎯 Unspent stat points: *${fmt(p.statPoints || 0)}*`,
       `［${bar}］ *${percent}%*`,
       `Current level XP: *${fmt(current)} / ${fmt(need)}*`,
       `Next level: *${fmt(remaining)} XP remaining*`, '',
