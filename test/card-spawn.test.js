@@ -16,8 +16,8 @@ test('card collection, management and drop commands remain registered', () => {
   assert.equal(router.BY_NAME.has('mode'), true)
 })
 
-test('automatic card spawn interval remains six hours and new drops expire after 30 days by default', () => {
-  assert.equal(spawn.AUTO_INTERVAL_MS, 6 * 60 * 60 * 1000)
+test('automatic card spawn interval is one hour and new drops expire after 30 days by default', () => {
+  assert.equal(spawn.AUTO_INTERVAL_MS, 60 * 60 * 1000)
   assert.equal(spawn.CARD_VALIDITY_DAYS, 30)
 })
 
@@ -123,7 +123,7 @@ test('automatic card spawn edits one progress message through the forge stages',
   const fs = require('node:fs')
   const source = fs.readFileSync(require.resolve('../src/card-spawn'), 'utf8')
   assert.match(source, /const progressMessages = new Map\(\)/)
-  assert.match(source, /\{ edit: key \}/)
+  assert.match(source, /\{ text, edit: key \}/)
   for (const stage of ['Identifying', 'canonical weapon and abilities', 'Artwork found', 'Rendering the artwork']) assert.ok(source.includes(stage))
   assert.match(source, /Claim: \*FREE\*/)
 })

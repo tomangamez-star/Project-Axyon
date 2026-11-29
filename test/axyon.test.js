@@ -18,7 +18,7 @@ function freshPlayer (over = {}) {
     userId: '1', name: 'Hunter', rank: 'E', level: 1, grade: 1, xp: 0, zen: 0, coins: 0,
     hp: 100, maxHp: 100, atk: 6, def: 4, spd: 5, powerEnergy: 50, maxPowerEnergy: 50,
     stage: 1, wins: 0, losses: 0, battlesSinceRest: 0, zenToday: 0, xpToday: 0,
-    trainingXpToday: 0, trainingUsesToday: 0, dayKey: '', class: 'Fighter',
+    trainingXpToday: 0, trainingUsesToday: 0, statPoints: 0, dayKey: '', class: 'Fighter',
     classMovesUsed: 0, healUses: 0, cardUses: 0, lastDaily: null, ...over
   }
 }
@@ -29,7 +29,7 @@ function freshPlayer (over = {}) {
 test('owner progression and command-combo commands are registered', () => {
   const a = createAxyon({})
   const c = createCommands({ axyon: a })
-  for (const name of ['givezen', 'takezen', 'givecoins', 'takecoins', 'setlevel', 'setrank', 'setgrade', 'setwins', 'cc']) {
+  for (const name of ['givezen', 'takezen', 'givecoins', 'takecoins', 'setlevel', 'setrank', 'setgrade', 'setwins', 'givepoints', 'statpoints', 'allocate', 'cc']) {
     assert.ok(c.BY_NAME.has(name), `${name} should be registered`)
   }
 })
@@ -113,6 +113,22 @@ test('progression can award Coins alongside XP and Zen', () => {
   assert.strictEqual(r.player.xp, 10)
   assert.strictEqual(r.player.zen, 20)
   assert.strictEqual(r.player.coins, 250)
+})
+
+test('every level gained from one XP reward grants five unspent stat points', () => {
+  const p = freshPlayer({ statPoints: 2 })
+  const one = store.xpNeed(1)
+  const two = store.xpNeed(2)
+  const three = store.xpNeed(3)
+  const r = rpg.applyProgress(p, { xp: one + two + three })
+  assert.equal(r.player.level, 4)
+  assert.equal(r.player.statPoints, 17)
+  assert.equal(r.events.filter(event => event.type === 'level').length, 3)
+})
+
+test('training allowance rises by five for every rank', () => {
+  const expected = { E: 5, D: 10, C: 15, B: 20, A: 25, S: 30, SS: 35, SSS: 40, Monarch: 45 }
+  for (const [rank, cap] of Object.entries(expected)) assert.equal(rpg.trainingUsesCapForRank(rank), cap)
 })
 
 test('grade-up at level 10 grants +4 ATK while max HP stays 100', () => {

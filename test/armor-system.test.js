@@ -83,6 +83,11 @@ test('tier protection scales exactly as the shop table says', () => {
   }
 })
 
+test('armor tiers unlock progressively by hunter rank', () => {
+  const expected = { E: 1, D: 2, C: 3, B: 4, A: 5, S: 5, SS: 5, SSS: 5, Monarch: 5 }
+  for (const [rank, tier] of Object.entries(expected)) assert.equal(store.armorMaxTierForRank(rank), tier)
+})
+
 test('the shop table matches the published prices and durability', () => {
   const expected = [
     { tier: 1, protection: 100, zen: 10000, durability: 10 },
@@ -108,7 +113,9 @@ test('armor shop lists every tier with its price', async () => {
   const a = createAxyon({})
   const c = createCommands({ axyon: a })
   const sock = fakeSock()
-  await c.BY_NAME.get('armor').handler(sock, {}, ctx(), ['shop'], {})
+  const originalPlayer = store.player
+  store.player = async () => ({ rank: 'E' })
+  try { await c.BY_NAME.get('armor').handler(sock, {}, ctx(), ['shop'], {}) } finally { store.player = originalPlayer }
   const text = sock.last()
   for (const t of store.ARMOR_TIERS) {
     assert.match(text, new RegExp(`TIER ${t.tier}`))
@@ -116,15 +123,22 @@ test('armor shop lists every tier with its price', async () => {
   }
 })
 
-test('armor shop clearly states the level-50 unlock', async () => {
+test('armor shop shows rank-based tier unlocks', async () => {
   const a = createAxyon({})
   const c = createCommands({ axyon: a })
   const sock = fakeSock()
-  await c.BY_NAME.get('armor').handler(sock, {}, ctx(), ['shop'], {})
-  assert.match(sock.last(), /unlocks at \*Level 50\*/i)
+  const originalPlayer = store.player
+  store.player = async () => ({ rank: 'E' })
+  try {
+    await c.BY_NAME.get('armor').handler(sock, {}, ctx(), ['shop'], {})
+    assert.match(sock.last(), /Your rank: \*E\*/)
+    assert.match(sock.last(), /TIER 1.*E Rank/)
+    assert.match(sock.last(), /TIER 2.*D Rank/)
+    assert.match(sock.last(), /🔒 \*TIER 2\*/)
+  } finally { store.player = originalPlayer }
 })
 
-test('armor status explains that existing armor is preserved but inactive below level 50', async () => {
+test('armor status displays previously purchased armor without the old level-50 lock', async () => {
   const a = createAxyon({})
   const c = createCommands({ axyon: a })
   const sock = fakeSock()
@@ -136,8 +150,8 @@ test('armor status explains that existing armor is preserved but inactive below 
   store.equippedArmor = async () => null
   try {
     await c.BY_NAME.get('armor').handler(sock, {}, ctx(), ['status'], {})
-    assert.match(sock.last(), /inactive until Level 50/i)
-    assert.match(sock.last(), /equipped, inactive/i)
+    assert.match(sock.last(), /WORN/)
+    assert.match(sock.last(), /✅ worn/)
   } finally {
     store.player = originalPlayer
     store.armorFor = originalArmorFor
