@@ -9,6 +9,8 @@
   // in-flight read between the change handler and Preview/Save submissions.
   const artworkCache = new WeakMap()
   const artworkReads = new WeakMap()
+  let retainedArtworkData = ''
+  let editingCard = null
   const readSelectedArtwork = async (file = $('csImageFile')?.files?.[0]) => {
     if (!file) return ''
     if (file.size > 8 * 1024 * 1024) throw Error('Artwork must be 8 MB or smaller.')
@@ -45,11 +47,11 @@
   const fields = async () => ({
     // Read the actual file input at submit time. Do not depend on a prior change event
     // having completed (mobile browsers can dispatch it late or restore the input).
-    imageData: await readSelectedArtwork(), name: $('csName').value, version: $('csVersion').value, arc: $('csArc').value,
+    imageData: (await readSelectedArtwork()) || retainedArtworkData, name: $('csName').value, version: $('csVersion').value, arc: $('csArc').value,
     cardType: $('csType').value, renderer: $('csRenderer')?.value || 'old-gen', imageUrl: $('csImage').value, rarity: $('csRarity').value,
     percentRating: $('csPercent').value, starRating: $('csStars').value, baseDamage: $('csDamage').value,
     abilities: parseRows($('csAbilities').value), weapons: parseRows($('csWeapons').value),
-    coin: $('csCoin').value, zen: $('csZen').value, claimLimit: $('csClaims').value,
+    coin: 0, zen: 0, claimLimit: $('csClaims').value,
     expiresAt: $('csExpiry').value ? new Date(`${$('csExpiry').value}T23:59:59`).toISOString() : null
   })
   async function api(path, body) {
@@ -71,18 +73,59 @@
     } catch (e) { $('csError').textContent = e.message }
   }
   async function save() {
-    $('csError').textContent = 'Saving…'
+    $('csError').textContent = editingCard ? 'Updating existing card and artwork…' : 'Saving new card…'
     try {
-      const data = await api('save', await fields())
-      $('csError').textContent = `Saved card #${data.card.id}. It has not been sent to WhatsApp.`
+      const data = editingCard
+        ? await api('update', { ...await fields(), id: editingCard.id, source: editingCard.source })
+        : await api('save', await fields())
+      if (editingCard) {
+        if (data.preview) $('csPreviewImage').src = `data:image/png;base64,${data.preview}`
+        $('csError').textContent = data.message || 'Existing card and rendered artwork updated.'
+      } else {
+        $('csError').textContent = `Saved card #${data.card.id}. It has not been sent to WhatsApp.`
+      }
       await refresh()
     } catch (e) { $('csError').textContent = e.message }
+  }
+  function setValue(id, value) { const el = $(id); if (el) el.value = value == null ? '' : String(value) }
+  function enterEdit(card) {
+    editingCard = { id: String(card.id), source: card.source }
+    const f = card.fields || {}
+    setValue('csName', f.name); setValue('csVersion', f.version); setValue('csArc', f.arc)
+    setValue('csType', f.cardType || 'character'); setValue('csRenderer', f.renderer || 'old-gen')
+    setValue('csImage', f.imageUrl || ''); setValue('csRarity', f.rarity || 1)
+    setValue('csPercent', f.percentRating ?? 50); setValue('csStars', f.starRating ?? 5)
+    setValue('csDamage', f.baseDamage ?? 0); setValue('csAbilities', (f.abilities || []).map(x => `${x.name} : ${x.damage}`).join('\n'))
+    setValue('csWeapons', (f.weapons || []).map(x => `${x.name} : ${x.damage || 0}`).join('\n'))
+    setValue('csClaims', f.claimLimit || 30)
+    setValue('csExpiry', f.expiresAt ? new Date(f.expiresAt).toISOString().slice(0, 10) : '')
+    retainedArtworkData = f.imageData || ''
+    if (retainedArtworkData) {
+      $('csArtworkThumb').src = retainedArtworkData
+      $('csArtworkThumb').style.display = 'block'
+    } else {
+      $('csArtworkThumb').style.display = 'none'
+    }
+    if ($('csImageFile')) $('csImageFile').value = ''
+    $('csSave').textContent = `Update card #${card.id}`
+    $('csError').textContent = `Editing ${card.name} (${card.source === 'drop' ? 'automatic drop' : 'Card Studio card'}). Saving will overwrite the existing record and rendered artwork.`
+  }
+  function newCard() {
+    editingCard = null
+    retainedArtworkData = ''
+    ;['csName','csVersion','csArc','csImage','csAbilities','csWeapons','csExpiry'].forEach(id => setValue(id, ''))
+    setValue('csType','character'); setValue('csRenderer','old-gen'); setValue('csRarity',3)
+    setValue('csPercent',92); setValue('csStars',9); setValue('csDamage',29); setValue('csClaims',30)
+    if ($('csImageFile')) $('csImageFile').value = ''
+    $('csArtworkThumb').style.display = 'none'
+    $('csSave').textContent = 'Save card'
+    $('csError').textContent = 'New card mode. Saved cards remain unchanged.'
   }
   async function refresh() {
     try {
       const data = await api('list')
       $('csSavedList').className = data.cards.length ? 'list' : 'list empty'
-      $('csSavedList').innerHTML = data.cards.length ? data.cards.map(c => `<div class="list-row"><div><b>${String(c.name).replace(/[&<>"']/g, '')}</b><small>Card #${c.id} · ${new Date(c.created_at).toLocaleString()} · ${c.spawned_at ? 'Spawned' : 'Not spawned'} · Claims ${c.claim_count || 0}/${c.claim_limit || 30}${c.claim_code ? ' · Code #' + c.claim_code : ''}</small></div><button type="button" data-spawn-card="${c.id}">Spawn</button></div>`).join('') : 'No saved cards yet.'
+      $('csSavedList').innerHTML = data.cards.length ? data.cards.map(c => `<div class="list-row"><div><b>${String(c.name).replace(/[&<>"']/g, '')}</b><small>${c.source === 'drop' ? 'Automatic drop' : 'Card Studio'} #${c.id} · ${new Date(c.created_at).toLocaleString()} · ${c.status || (c.spawned_at ? 'Spawned' : 'Not spawned')} · Claims ${c.claim_count || 0}/${c.claim_limit || 30}${c.claim_code ? ' · Code #' + c.claim_code : ''}</small></div><div class="actions"><button type="button" data-edit-card="${c.id}" data-source="${c.source}">Edit</button>${c.source === 'studio' ? `<button type="button" data-spawn-card="${c.id}">Spawn</button>` : ''}</div></div>`).join('') : 'No saved or spawned cards yet.'
       try {
         const groups = await api('groups')
         const select = $('csGroupSelect')
@@ -93,6 +136,16 @@
     } catch (e) { $('csSavedList').textContent = e.message }
   }
   document.addEventListener('click', async e => {
+    const edit = e.target.closest('[data-edit-card]')
+    if (edit) {
+      edit.disabled = true
+      try {
+        const loaded = await api(`load?id=${encodeURIComponent(edit.dataset.editCard)}&source=${encodeURIComponent(edit.dataset.source)}`)
+        enterEdit({ id: loaded.id, source: loaded.source, name: loaded.fields.name, fields: loaded.fields })
+      } catch (error) { $('csError').textContent = error.message }
+      finally { edit.disabled = false }
+      return
+    }
     const b = e.target.closest('[data-spawn-card]')
     if (!b) return
     const jid = String($('csGroupSelect')?.value || '').trim()
@@ -103,6 +156,7 @@
     finally { b.disabled = false }
   })
   $('csImageFile')?.addEventListener('change', async e => {
+    retainedArtworkData = ''
     const file = e.target.files?.[0]
     if (!file) { $('csArtworkThumb').style.display='none'; return }
     try {
@@ -121,7 +175,7 @@
     try {
       const data = await api('complete', {fields:await fields()})
       const f=data.fields || {}; const set=(id,v)=>{ if(v!==undefined && v!==null && $(id).value==='') $(id).value=String(v) }
-      set('csName',f.name); set('csImage',f.imageUrl); set('csVersion',f.version); set('csArc',f.arc); set('csDamage',f.baseDamage); set('csCoin',f.coin); set('csZen',f.zen); set('csPercent',f.percentRating); set('csStars',f.starRating); set('csRarity',f.rarity)
+      set('csName',f.name); set('csImage',f.imageUrl); set('csVersion',f.version); set('csArc',f.arc); set('csDamage',f.baseDamage); set('csPercent',f.percentRating); set('csStars',f.starRating); set('csRarity',f.rarity)
       if (Array.isArray(f.abilities) && !$('csAbilities').value.trim()) $('csAbilities').value=f.abilities.map(x=>`${x.name} : ${x.damage}`).join('\n')
       if (Array.isArray(f.weapons) && !$('csWeapons').value.trim()) $('csWeapons').value=f.weapons.map(x=>`${x.name} : ${x.damage}`).join('\n')
       $('csError').textContent=(data.note ? `${data.note} ` : '') + 'Completed empty fields only.'
@@ -129,6 +183,7 @@
   })
   $('csPreview')?.addEventListener('click', preview)
   $('csSave')?.addEventListener('click', save)
+  $('csNew')?.addEventListener('click', newCard)
   $('csRefresh')?.addEventListener('click', refresh)
   document.addEventListener('click', e => { if (e.target.closest('[data-goto="cardstudio"]')) refresh() })
 })()

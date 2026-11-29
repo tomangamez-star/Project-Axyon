@@ -157,13 +157,12 @@
       <label>Base damage<input id="csDamage" type="number" min="0" value="29"></label>
       <label>Abilities (one per line: name : damage)<textarea id="csAbilities" rows="3" placeholder="Rasengan : 13&#10;Rasenshuriken : 16"></textarea></label>
       <label>Weapons (one per line: name : damage)<textarea id="csWeapons" rows="3" placeholder="Kunai : 7"></textarea></label>
-      <label>Coin price<input id="csCoin" type="number" min="0" value="1100"></label>
-      <label>Zen price<input id="csZen" type="number" min="0" value="12000"></label>
+      <p class="muted">All spawned cards are free to claim. No Coins or Zen are charged.</p>
       <label>Claim limit<input id="csClaims" type="number" min="1" value="30"></label>
       <label>Expires date<input id="csExpiry" type="date"></label>
-    </div><div class="actions"><button id="csComplete" type="button">Look up character &amp; fill empty fields</button><button id="csPreview" class="primary" type="button">Render preview</button><button id="csSave" type="button">Save card</button></div><p class="error" id="csError"></p></div>
+    </div><div class="actions"><button id="csComplete" type="button">Look up character &amp; fill empty fields</button><button id="csPreview" class="primary" type="button">Render preview</button><button id="csSave" type="button">Save card</button><button id="csNew" type="button">New card</button></div><p class="error" id="csError"></p></div>
     <div class="panel"><div class="panel-head"><div><p class="eyebrow">LIVE RENDER</p><h3>Card preview</h3></div></div><img id="csPreviewImage" alt="Rendered card preview" style="display:none;width:min(100%,420px);height:auto;border-radius:12px;margin:auto"><pre id="csCaption" style="white-space:pre-wrap;overflow-wrap:anywhere"></pre></div>
-    <div class="panel"><div class="panel-head"><div><p class="eyebrow">SAVED CARDS</p><h3>Manual releases</h3></div><button id="csRefresh" type="button">Refresh</button></div><div id="csSavedList" class="list empty">No saved cards yet.</div><label>Choose registered WhatsApp group<select id="csGroupSelect"><option value="">Loading registered groups…</option></select></label><p class="muted">Only active groups registered with AXYON CORE and available in the connected WhatsApp session are listed.</p></div>
+    <div class="panel"><div class="panel-head"><div><p class="eyebrow">CARD ARCHIVE</p><h3>Spawned and saved cards</h3></div><button id="csRefresh" type="button">Refresh</button></div><div id="csSavedList" class="list empty">No saved cards yet.</div><label>Choose registered WhatsApp group<select id="csGroupSelect"><option value="">Loading registered groups…</option></select></label><p class="muted">Edit any saved or previously spawned card. Saving updates its stored artwork and stats, including copies already claimed by players.</p><p class="muted">Only active groups registered with AXYON CORE and available in the connected WhatsApp session are listed.</p></div>
   </section>
 
   <!-- ----------------------------- FEEDBACK --------------------------- -->
