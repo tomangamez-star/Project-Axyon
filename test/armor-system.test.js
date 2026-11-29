@@ -276,29 +276,32 @@ test('!end with no active battle says so', async () => {
 })
 
 
-test('!end confirm retreats from an active party and duel independently', async () => {
+test('!end confirm closes a leader party and retreats from an active duel independently', async () => {
   const a = createAxyon({})
   const calls = []
-  a.battleAct = async (_s, _m, _ctx, action) => { calls.push(`party:${action}`); return true }
   a.duelAct = async (_s, _m, _ctx, action) => { calls.push(`duel:${action}`); return true }
   const c = createCommands({ axyon: a })
   const sock = fakeSock()
   const originals = {
-    getBattle: store.getBattle, partyForUser: store.partyForUser,
-    activeDuelForUser: store.activeDuelForUser, roomsFor: store.roomsFor, mutateParty: store.mutateParty,
-    player: store.player, log: store.log
+    getBattle: store.getBattle, partyForUser: store.partyForUser, partiesForUser: store.partiesForUser,
+    playerIdentityCandidates: store.playerIdentityCandidates, activeDuelForUser: store.activeDuelForUser,
+    roomsFor: store.roomsFor, updateParty: store.updateParty, player: store.player, log: store.log
   }
   store.getBattle = async () => null
   store.partyForUser = async () => ({ id: 4, status: 'battling', members: ['111'], invited: [], ready: [], state: { floorBattle: {} }, leader: '111' })
-  store.mutateParty = async (_id, mutate) => mutate({ id: 4, status: 'battling', members: ['111'], invited: [], ready: [], state: { floorBattle: {} } })
+  store.partiesForUser = async () => [{ id: 4, status: 'battling', members: ['111'], invited: [], ready: [], state: { floorBattle: {} }, leader: '111' }]
+  store.playerIdentityCandidates = async ids => ids
+  store.updateParty = async (id, members, status, invited, ready, state) => {
+    calls.push(`party:${status}:${members.length}:${state.floorBattle === null}`)
+  }
   store.activeDuelForUser = async () => ({ id: 9, status: 'active' })
   store.roomsFor = async () => []
   store.player = async () => ({ battlesSinceRest: 0 })
   store.log = async () => true
   try {
     await c.BY_NAME.get('end').handler(sock, {}, ctx(), ['confirm'], {})
-    assert.deepEqual(calls, ['party:retreat', 'duel:retreat'])
-    assert.match(sock.last(), /Left active party battle/)
+    assert.deepEqual(calls, ['party:cancelled:0:true', 'duel:retreat'])
+    assert.match(sock.last(), /Party and shared activity closed/)
     assert.match(sock.last(), /Retreated from active duel/)
   } finally { Object.assign(store, originals) }
 })

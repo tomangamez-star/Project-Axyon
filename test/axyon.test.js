@@ -8,6 +8,8 @@ const test = require('node:test')
 const assert = require('node:assert')
 
 const store = require('../src/axyon-store')
+const storeSource = require('node:fs').readFileSync(require('node:path').join(__dirname, '../src/axyon-store.js'), 'utf8')
+const commandSource = require('node:fs').readFileSync(require('node:path').join(__dirname, '../src/axyon-commands.js'), 'utf8')
 const rpg = require('../src/axyon-rpg')
 const { createAxyon } = require('../src/axyon-rpg')
 const { createCommands } = require('../src/axyon-commands')
@@ -29,7 +31,7 @@ function freshPlayer (over = {}) {
 test('owner progression and command-combo commands are registered', () => {
   const a = createAxyon({})
   const c = createCommands({ axyon: a })
-  for (const name of ['givezen', 'takezen', 'givecoins', 'takecoins', 'setlevel', 'setrank', 'setgrade', 'setwins', 'givepoints', 'statpoints', 'allocate', 'cc']) {
+  for (const name of ['givezen', 'takezen', 'givecoins', 'takecoins', 'setlevel', 'setrank', 'setgrade', 'setwins', 'givepoints', 'statpoints', 'allocate', 'transfer', 'cc']) {
     assert.ok(c.BY_NAME.has(name), `${name} should be registered`)
   }
 })
@@ -290,4 +292,92 @@ test('profile card exposes new combat stats without replacing existing ATK, DEF 
     powerEnergy: 50, maxPowerEnergy: 50, stage: 1, wins: 0, losses: 0, class: 'Fighter'
   })
   for (const value of ['ATK *8*', 'DEF *5*', 'SPD *6*', 'STR *7*', 'PER *8*', 'STA *9*', 'VIT *10*', 'Fatigue *22/100*']) assert.ok(card.includes(value), value)
+})
+
+
+test('leaving a party removes the player from the persisted battle and turn order', () => {
+  const next = store.removePartyUsersFromState({ floorBattle: {
+    memberIds: ['111', '222'], turnOrder: ['111', '222'], turnIndex: 0,
+    players: { '111': { hp: 80 }, '222': { hp: 65 } }, retreats: []
+  } }, ['111'])
+  assert.deepEqual(next.floorBattle.memberIds, ['222'])
+  assert.deepEqual(next.floorBattle.turnOrder, ['222'])
+  assert.equal(next.floorBattle.turnIndex, 0)
+  assert.equal(next.floorBattle.players['111'], undefined)
+  assert.equal(next.floorBattle.players['222'].hp, 65)
+  assert.deepEqual(next.floorBattle.retreats, ['111'])
+  assert.equal(next.floorBattle.completed, undefined)
+})
+
+test('removing the last active party fighter marks the old encounter ended', () => {
+  const next = store.removePartyUsersFromState({ floorBattle: {
+    memberIds: ['111'], turnOrder: ['111'], turnIndex: 0,
+    players: { '111': { hp: 80 } }, retreats: []
+  } }, ['111'])
+  assert.equal(next.floorBattle.players['111'], undefined)
+  assert.equal(next.floorBattle.completed, true)
+  assert.equal(next.floorBattle.result, 'retreated')
+})
+
+test('currency transfer storage method is exposed and the player command is registered', () => {
+  assert.equal(typeof store.transferCurrency, 'function')
+  assert.match(storeSource, /SELECT user_id,coins::text AS coins,zen::text AS zen[\s\S]*FOR UPDATE/)
+  assert.ok(storeSource.includes('UPDATE axyon_players SET ${field}=${field}-$2::bigint'))
+  assert.ok(commandSource.includes('const amount = /^\\d+$/.test(amountToken) ? Number(amountToken) : NaN'))
+  const commands = createCommands({ axyon: createAxyon({}) })
+  assert.ok(commands.BY_NAME.has('transfer'))
+})
+
+test('!transfer moves a positive whole-number amount for a mentioned registered player', async () => {
+  const originals = {
+    player: store.player, linkPlayerAliases: store.linkPlayerAliases,
+    transferCurrency: store.transferCurrency, log: store.log
+  }
+  let transferArgs = null
+  const sent = []
+  store.player = async id => ['111', '222'].includes(String(id))
+    ? { userId: String(id), name: String(id) === '111' ? 'Sender' : 'Receiver' }
+    : null
+  store.linkPlayerAliases = async (_ids, preferred) => preferred
+  store.transferCurrency = async (...args) => {
+    transferArgs = args
+    return { ok: true, amount: 8, currency: 'coins', senderAfter: '12', recipientAfter: '18' }
+  }
+  store.log = async () => true
+  try {
+    const router = createCommands({ axyon: createAxyon({}) })
+    const sock = { sendMessage: async (_jid, payload) => { sent.push(payload.text || '') } }
+    await router.BY_NAME.get('transfer').handler(sock, {}, {
+      userId: '111', userAliases: [], jid: 'group@g.us', prefix: '!',
+      settings: {}, auth: { axyon: false }
+    }, ['@Receiver', '8', 'coins'], {
+      extendedTextMessage: { contextInfo: { mentionedJid: ['222@s.whatsapp.net'] } }
+    })
+    assert.deepEqual(transferArgs, ['111', '222', 'coins', 8])
+    assert.match(sent.at(-1), /TRANSFER COMPLETE/)
+    assert.match(sent.at(-1), /Your remaining balance: \*12 Coins\*/)
+  } finally { Object.assign(store, originals) }
+})
+
+test('!transfer rejects fractional amounts rather than rounding them down', async () => {
+  const originals = {
+    player: store.player, linkPlayerAliases: store.linkPlayerAliases,
+    transferCurrency: store.transferCurrency
+  }
+  let transferCalls = 0
+  const sent = []
+  store.player = async id => ['111', '222'].includes(String(id)) ? { userId: String(id), name: 'Hunter' } : null
+  store.linkPlayerAliases = async (_ids, preferred) => preferred
+  store.transferCurrency = async () => { transferCalls++; return { ok: true } }
+  try {
+    const router = createCommands({ axyon: createAxyon({}) })
+    const sock = { sendMessage: async (_jid, payload) => { sent.push(payload.text || '') } }
+    await router.BY_NAME.get('transfer').handler(sock, {}, {
+      userId: '111', userAliases: [], jid: 'group@g.us', prefix: '!', settings: {}, auth: { axyon: false }
+    }, ['@Receiver', '1.5', 'zen'], {
+      extendedTextMessage: { contextInfo: { mentionedJid: ['222@s.whatsapp.net'] } }
+    })
+    assert.equal(transferCalls, 0)
+    assert.match(sent.at(-1), /positive amount/)
+  } finally { Object.assign(store, originals) }
 })

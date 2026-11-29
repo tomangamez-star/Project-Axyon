@@ -26,7 +26,7 @@ test('mobile artwork reads are cached and concurrent submit reads are deduplicat
   assert.match(client, /const pending = artworkReads\.get\(file\)/)
   assert.match(client, /artworkCache\.set\(file, data\)/)
   assert.match(client, /readSelectedArtwork\(file\)/)
-  assert.match(fs.readFileSync(path.join(root, 'public/dashboard.html'), 'utf8'), /card-studio\.js\?v=3/)
+  assert.match(fs.readFileSync(path.join(root, 'public/dashboard.html'), 'utf8'), /card-studio\.js\?v=4/)
 })
 test('a phone upload is read once and the cached image is submitted for preview', async () => {
   const elements = new Map()
@@ -96,12 +96,13 @@ test('AI completion only requests missing fields and applies them to blank input
 test('manual spawn publishes the saved image with the full card code and claim code', () => {
   assert.match(dashboard, /sendMessage\(jid, \{ image: saved\.rendered_data, caption \}\)/)
   assert.match(dashboard, /Claim with \*\!claim card #\$\{code\}\*/)
-  assert.match(dashboard, /Free to claim · \$\{claim\} \/ \$\{d\.claimLimit\}/)
+  assert.match(dashboard, /const claimPrice = coinCost \|\| zenCost/)
+  assert.match(dashboard, /\$\{claimPrice\} · \$\{claim\} \/ \$\{d\.claimLimit\}/)
 })
 test('custom card claims are unique per player and enforce expiry and claim limits', () => {
   assert.match(dashboard, /PRIMARY KEY\(card_id,user_id\)/)
   assert.match(store, /drop\.claim_count\) >= limit/)
-  assert.match(store, /reason:'expired'/)
+  assert.match(store, /reason: 'expired'/)
   assert.match(commands, /store\.claimStudioCard\(ctx\.userId, target\)/)
 })
 test('the card customizer preserves the 100-point and 10-star rating scales', () => {
@@ -119,13 +120,21 @@ test('Card Studio archive can load and overwrite manual and automatic cards with
   assert.match(dashboard, /UPDATE axyon_cards SET[\s\S]*image_data=\$12/)
   assert.match(dashboard, /FOR UPDATE/)
   assert.match(client, /data-edit-card/)
+  assert.match(dashboard, /if \(!rawFields\.imageData && !\/\^https:/)
+  assert.match(dashboard, /rawFields\.imageData = `data:/)
+  assert.match(dashboard, /rawFields\.coin \?\?= sourceRow\.card_data\?\.coin \?\? 0/)
+  assert.match(dashboard, /rawFields\.zen \?\?= sourceRow\.card_data\?\.zen \?\? 0/)
 })
 
-test('spawned card AI fill never requests prices and captions mark claims free', () => {
-  assert.match(dashboard, /Cards are FREE TO CLAIM; never include prices/)
-  assert.match(dashboard, /Free to claim/)
-  assert.match(store, /const coinCost = 0/)
-  assert.match(store, /const zenCost = 0/)
+test('dashboard-created cards accept prices while automatic drops remain free', () => {
+  assert.match(fs.readFileSync(path.join(root, 'public/dashboard.html'), 'utf8'), /csCoinPrice/)
+  assert.match(fs.readFileSync(path.join(root, 'public/dashboard.html'), 'utf8'), /csZenPrice/)
+  assert.match(dashboard, /coin: currency\(input\.coin, 'Coins'\), zen: currency\(input\.zen, 'Zen'\)/)
+  assert.match(store, /const coinCost = Number\(data\.coin \?\? 0\)/)
+  assert.match(store, /const zenCost = Number\(data\.zen \?\? 0\)/)
+  assert.match(store, /UPDATE axyon_players SET coins=coins-\$2::bigint,zen=zen-\$3::bigint/)
+  assert.doesNotMatch(store.slice(store.indexOf('async function claimCardDrop'), store.indexOf('async function equipCard')), /coins=coins-|zen=zen-/)
+  assert.match(dashboard, /Do not invent or include prices; claim pricing is configured separately/)
 })
 
 
