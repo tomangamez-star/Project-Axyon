@@ -157,7 +157,9 @@
       <label>Base damage<input id="csDamage" type="number" min="0" value="29"></label>
       <label>Abilities (one per line: name : damage)<textarea id="csAbilities" rows="3" placeholder="Rasengan : 13&#10;Rasenshuriken : 16"></textarea></label>
       <label>Weapons (one per line: name : damage)<textarea id="csWeapons" rows="3" placeholder="Kunai : 7"></textarea></label>
-      <p class="muted">All spawned cards are free to claim. No Coins or Zen are charged.</p>
+      <label>Claim price (Coins)<input id="csCoinPrice" type="number" min="0" max="1000000000" step="1" value="0"></label>
+      <label>Claim price (Zen)<input id="csZenPrice" type="number" min="0" max="1000000000" step="1" value="0"></label>
+      <p class="muted" id="csPricingNote">Dashboard-created cards can be priced in Coins, Zen, or both. Automatic card spawns stay free.</p>
       <label>Claim limit<input id="csClaims" type="number" min="1" value="30"></label>
       <label>Expires date<input id="csExpiry" type="date"></label>
     </div><div class="actions"><button id="csComplete" type="button">Look up character &amp; fill empty fields</button><button id="csPreview" class="primary" type="button">Render preview</button><button id="csSave" type="button">Save card</button><button id="csNew" type="button">New card</button></div><p class="error" id="csError"></p></div>
@@ -284,5 +286,5 @@
 
 <div id="toast" class="toast"></div>
 <script src="/dashboard/app.js" defer></script>
-<script src="/dashboard/admin.js" defer></script><script src="/dashboard/card-studio.js?v=3" defer></script>
+<script src="/dashboard/admin.js" defer></script><script src="/dashboard/card-studio.js?v=4" defer></script>
 </body></html>

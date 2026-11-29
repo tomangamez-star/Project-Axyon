@@ -51,7 +51,7 @@
     cardType: $('csType').value, renderer: $('csRenderer')?.value || 'old-gen', imageUrl: $('csImage').value, rarity: $('csRarity').value,
     percentRating: $('csPercent').value, starRating: $('csStars').value, baseDamage: $('csDamage').value,
     abilities: parseRows($('csAbilities').value), weapons: parseRows($('csWeapons').value),
-    coin: 0, zen: 0, claimLimit: $('csClaims').value,
+    coin: Number($('csCoinPrice')?.value || 0), zen: Number($('csZenPrice')?.value || 0), claimLimit: $('csClaims').value,
     expiresAt: $('csExpiry').value ? new Date(`${$('csExpiry').value}T23:59:59`).toISOString() : null
   })
   async function api(path, body) {
@@ -98,6 +98,12 @@
     setValue('csDamage', f.baseDamage ?? 0); setValue('csAbilities', (f.abilities || []).map(x => `${x.name} : ${x.damage}`).join('\n'))
     setValue('csWeapons', (f.weapons || []).map(x => `${x.name} : ${x.damage || 0}`).join('\n'))
     setValue('csClaims', f.claimLimit || 30)
+    setValue('csCoinPrice', card.source === 'drop' ? 0 : (f.coin ?? 0))
+    setValue('csZenPrice', card.source === 'drop' ? 0 : (f.zen ?? 0))
+    ;['csCoinPrice','csZenPrice'].forEach(id => { if ($(id)) $(id).disabled = card.source === 'drop' })
+    if ($('csPricingNote')) $('csPricingNote').textContent = card.source === 'drop'
+      ? 'Automatic spawned cards are always free to claim. Their price fields are disabled.'
+      : 'Set either or both prices for this dashboard-created card. Zero means free in that currency.'
     setValue('csExpiry', f.expiresAt ? new Date(f.expiresAt).toISOString().slice(0, 10) : '')
     retainedArtworkData = f.imageData || ''
     if (retainedArtworkData) {
@@ -116,6 +122,9 @@
     ;['csName','csVersion','csArc','csImage','csAbilities','csWeapons','csExpiry'].forEach(id => setValue(id, ''))
     setValue('csType','character'); setValue('csRenderer','old-gen'); setValue('csRarity',3)
     setValue('csPercent',92); setValue('csStars',9); setValue('csDamage',29); setValue('csClaims',30)
+    setValue('csCoinPrice',0); setValue('csZenPrice',0)
+    ;['csCoinPrice','csZenPrice'].forEach(id => { if ($(id)) $(id).disabled = false })
+    if ($('csPricingNote')) $('csPricingNote').textContent = 'Dashboard-created cards can be priced in Coins, Zen, or both. Automatic card spawns stay free.'
     if ($('csImageFile')) $('csImageFile').value = ''
     $('csArtworkThumb').style.display = 'none'
     $('csSave').textContent = 'Save card'
@@ -125,7 +134,7 @@
     try {
       const data = await api('list')
       $('csSavedList').className = data.cards.length ? 'list' : 'list empty'
-      $('csSavedList').innerHTML = data.cards.length ? data.cards.map(c => `<div class="list-row"><div><b>${String(c.name).replace(/[&<>"']/g, '')}</b><small>${c.source === 'drop' ? 'Automatic drop' : 'Card Studio'} #${c.id} · ${new Date(c.created_at).toLocaleString()} · ${c.status || (c.spawned_at ? 'Spawned' : 'Not spawned')} · Claims ${c.claim_count || 0}/${c.claim_limit || 30}${c.claim_code ? ' · Code #' + c.claim_code : ''}</small></div><div class="actions"><button type="button" data-edit-card="${c.id}" data-source="${c.source}">Edit</button>${c.source === 'studio' ? `<button type="button" data-spawn-card="${c.id}">Spawn</button>` : ''}</div></div>`).join('') : 'No saved or spawned cards yet.'
+      $('csSavedList').innerHTML = data.cards.length ? data.cards.map(c => `<div class="list-row"><div><b>${String(c.name).replace(/[&<>"']/g, '')}</b><small>${c.source === 'drop' ? 'Automatic drop' : 'Card Studio'} #${c.id} · ${new Date(c.created_at).toLocaleString()} · ${c.status || (c.spawned_at ? 'Spawned' : 'Not spawned')} · Claims ${c.claim_count || 0}/${c.claim_limit || 30}${c.claim_code ? ' · Code #' + c.claim_code : ''}${c.source === 'studio' ? ' · Price ' + ([Number(c.price_coins || 0) ? Number(c.price_coins).toLocaleString() + ' Coins' : '', Number(c.price_zen || 0) ? Number(c.price_zen).toLocaleString() + ' Zen' : ''].filter(Boolean).join(' + ') || 'Free') : ' · Automatic drop · Free'}</small></div><div class="actions"><button type="button" data-edit-card="${c.id}" data-source="${c.source}">Edit</button>${c.source === 'studio' ? `<button type="button" data-spawn-card="${c.id}">Spawn</button>` : ''}</div></div>`).join('') : 'No saved or spawned cards yet.'
       try {
         const groups = await api('groups')
         const select = $('csGroupSelect')
