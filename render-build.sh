@@ -139,6 +139,11 @@ else
   npm install --no-audit --no-fund
 fi
 
+# ---------------------------------------------------- Baileys LID session fix
+# Apply after npm ci so the exact installed Baileys build is patched.
+log "applying Baileys LID Signal-session fix"
+node scripts/patch-baileys-lid-session.js
+
 # ------------------------------------------------------------- verify ------
 log "toolchain:"
 "$TOOLS_DIR/yt-dlp" --version | sed 's/^/  yt-dlp  /'
