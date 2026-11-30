@@ -108,11 +108,29 @@ test('music: a missing yt-dlp is reported by name, not as a generic failure', as
     /* The real binary is installed here, so this assertion cannot be exercised. */
     return
   }
-  const r = await music.resolve('some song')
-  assert.strictEqual(r.ok, false)
-  assert.strictEqual(r.reason, 'missing-ytdlp')
-  assert.match(r.message, /yt-dlp/)
-  assert.match(r.message, /render-build\.sh/)
+  /*
+   * HERMETIC: the search must be forced to find nothing.
+   *
+   * This test asserts the "yt-dlp is not installed" branch, which is only
+   * reached when BOTH the yt-dlp search and the Deezer lookup come back empty.
+   * On a machine with no yt-dlp but working internet, Deezer still answers, so
+   * `resolve` legitimately succeeds and the assertion failed — a test that
+   * depended on the network being down.
+   *
+   * Stubbing the catalogue lookup makes the branch reachable regardless of
+   * connectivity, which is what the test actually means to check.
+   */
+  const savedFetch = global.fetch
+  global.fetch = async () => { throw new Error('offline (test)') }
+  try {
+    const r = await music.resolve('some song')
+    assert.strictEqual(r.ok, false)
+    assert.strictEqual(r.reason, 'missing-ytdlp')
+    assert.match(r.message, /yt-dlp/)
+    assert.match(r.message, /render-build\.sh/)
+  } finally {
+    global.fetch = savedFetch
+  }
 })
 
 test('music: the failure message names the step and the tool, never just "could not download"', () => {

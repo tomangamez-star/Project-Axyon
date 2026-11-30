@@ -243,7 +243,25 @@ class WhatsAppConnection {
   }
 
   async connect () {
-    if (this.stopping) return
+    /*
+     * `stopping` is a one-way latch unless it is cleared here.
+     *
+     * THE BUG THIS FIXES — "the WhatsApp session will not come back"
+     * -------------------------------------------------------------
+     * `stop()` sets `stopping = true` and nothing ever set it back to false.
+     * `connect()` begins with `if (this.stopping) return`, so after ANY stop —
+     * a lease handover, a dashboard reconnect, a shutdown that was cancelled —
+     * every later `connect()` returned immediately and the session stayed dead
+     * for the life of the process. The dashboard showed "disconnected" and
+     * Reconnect did nothing, because Reconnect called `connect()` on an object
+     * that had permanently decided it was stopping.
+     *
+     * A fresh `connect()` is by definition not a stop, so the latch is cleared
+     * at the top of it. `stop()` still wins for the socket it is closing,
+     * because it bumps `generation` and nulls `sock` — the guards below check
+     * both.
+     */
+    this.stopping = false
     const b = this.baileys
     const { state, saveCreds, storage } = await createAuthState(b, this.sessionId)
     this.registered = !!state.creds.registered
@@ -346,18 +364,66 @@ class WhatsAppConnection {
     if (this.primary) cardSpawner.stop(sock)
     this.sock = null
     this.state = code === 401 ? 'logged-out' : conflict ? 'standby-conflict' : 'disconnected'
-    if (this.stopping || code === 401 || code === 429) return
+
+    /*
+     * LOGGED OUT — clear the dead credentials.
+     *
+     * THE BUG THIS FIXES
+     * ------------------
+     * A 401 means WhatsApp has invalidated the session: the phone unlinked the
+     * device, or the account was logged out elsewhere. The stored `creds` are
+     * now worthless, but the old code left them in place and simply returned.
+     *
+     * The consequence was a session that could never be recovered:
+     *   - `connect()` read the dead creds, saw `registered: true`, and tried to
+     *     resume a session WhatsApp had already killed — 401 again, forever.
+     *   - `pair()` refused with "the primary Architect account is already
+     *     linked", because `registered` was still true from those dead creds.
+     *
+     * So the account was stuck: not connected, and not pairable. Clearing the
+     * credentials on 401 puts it back into `waiting-for-pair`, which is the
+     * truth — it needs a new pairing code.
+     */
+    if (code === 401) {
+      this.registered = false
+      this.pairingReady = false
+      try {
+        await clearAuthState(this.sessionId)
+        this.log.warn({ waSession: this.sessionId }, 'WhatsApp logged this session out; credentials cleared so it can be paired again')
+      } catch (e) {
+        this.log.error({ err: e?.message }, 'could not clear logged-out credentials')
+      }
+      return
+    }
+
+    if (this.stopping || code === 429) return
     if (conflict) {
       logger.error({ code }, 'WhatsApp session replaced; waiting 60 seconds before one safe recovery attempt')
-      setTimeout(() => {
-        if (!this.stopping && !this.sock && this.generation === g) void this.connect()
-      }, 60000)
+      this.scheduleReconnect(g, 60000)
       return
     }
     this.reconnectAttempt++
-    setTimeout(() => {
+    this.scheduleReconnect(g, Math.min(30000, 2000 * (2 ** Math.min(this.reconnectAttempt, 4))))
+  }
+
+  /**
+   * Schedules one reconnect attempt, keeping a handle on the timer.
+   *
+   * The old code called `setTimeout` and dropped the handle. Two consequences:
+   * a pending timer survived `stop()` (so a stopped session could still wake up
+   * and reconnect), and the timer kept the Node process alive after everything
+   * else had finished — which is why the session tests hung instead of exiting.
+   *
+   * The handle is stored so `stop()` can cancel it, and `unref()`'d so a pending
+   * retry never holds the process open on its own.
+   */
+  scheduleReconnect (g, delayMs) {
+    if (this.reconnectTimer) clearTimeout(this.reconnectTimer)
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null
       if (!this.stopping && !this.sock && this.generation === g) void this.connect()
-    }, Math.min(30000, 2000 * (2 ** Math.min(this.reconnectAttempt, 4))))
+    }, delayMs)
+    this.reconnectTimer.unref?.()
   }
 
   async waitForPairingReady (g, t = 20000) {
@@ -593,6 +659,8 @@ class WhatsAppConnection {
 
   async stop () {
     this.stopping = true
+    /* Cancel a pending reconnect: a stopped session must not wake up later. */
+    if (this.reconnectTimer) { clearTimeout(this.reconnectTimer); this.reconnectTimer = null }
     if (this.primary) cardSpawner.stop(this.sock)
     this.generation++
     try { this.sock?.end(undefined) } catch {}
@@ -637,8 +705,23 @@ class WhatsAppSessionManager {
     const primary = this.get(this.primaryId)
     if (accountType === 'primary') {
       if (!primary) throw Object.assign(Error('Primary Architect session is not initialized'), { status: 503 })
-      if (primary.registered) {
-        throw Object.assign(Error('The primary Architect account is already linked. Choose Additional instance to pair another number.'), { status: 409 })
+      /*
+       * THE PRIMARY MUST BE RE-PAIRABLE.
+       *
+       * This used to refuse whenever `primary.registered` was true, which is
+       * the wrong test. `registered` only means "credentials exist", not "the
+       * session is alive". A logged-out or permanently disconnected primary
+       * still had `registered: true`, so the operator was told "already linked"
+       * about an account that was not linked to anything — and had no way to
+       * recover it, because the primary also could not be removed.
+       *
+       * The correct test is whether the session is actually CONNECTED. If it
+       * is, pairing again would be a mistake and is refused. If it is not, the
+       * operator is trying to recover a dead session, which is exactly what
+       * pairing is for.
+       */
+      if (primary.state === 'connected' && primary.registered) {
+        throw Object.assign(Error('The primary Architect account is already connected. Choose Additional instance to pair another number, or disconnect it first.'), { status: 409 })
       }
       await primary.updateConfig({ label: 'Architect' })
       const code = await primary.requestPairingCode(phone)
@@ -678,15 +761,48 @@ class WhatsAppSessionManager {
     return c.status()
   }
 
+  /**
+   * Removes a session.
+   *
+   * THE PRIMARY IS REMOVABLE WHEN IT IS DEAD.
+   *
+   * This used to refuse unconditionally: "the primary Architect account cannot
+   * be removed here". Combined with the old pairing guard, that made a
+   * logged-out primary a permanent dead end — it could not be re-paired and it
+   * could not be removed, so the only recovery was a full `remove-all`.
+   *
+   * The rule now: a primary that is CONNECTED is protected, because removing a
+   * live account is destructive and almost always a mistake. A primary that is
+   * logged out or disconnected is removable — that is the operator cleaning up
+   * a session that no longer works.
+   *
+   * Removing the primary does not leave the manager without one: a fresh,
+   * unpaired primary slot is created immediately, so the dashboard always has
+   * something to pair into.
+   */
   async remove (id) {
     id = String(id || '')
     const c = this.connections.get(id)
     if (!c) throw Object.assign(Error('WhatsApp account not found'), { status: 404 })
-    if (id === this.primaryId) throw Object.assign(Error('The primary Architect account cannot be removed here'), { status: 409 })
+
+    const isPrimary = id === this.primaryId
+    if (isPrimary && c.state === 'connected') {
+      throw Object.assign(Error('The primary Architect account is connected. Disconnect it first, then remove it.'), { status: 409 })
+    }
+
     await c.stop()
     await clearAuthState(id)
     await accountConfig.remove(id)
     this.connections.delete(id)
+
+    /* Keep a primary slot available so the dashboard is never left with
+     * nothing to pair into. */
+    if (isPrimary) {
+      const fresh = new WhatsAppConnection(this.primaryId, true)
+      this.connections.set(this.primaryId, fresh)
+      await accountConfig.save(this.primaryId, { label: 'Architect' }, true)
+      await fresh.start().catch(e => logger.error({ err: e, waSession: this.primaryId }, 'fresh primary failed to start'))
+    }
     return true
   }
 
@@ -759,6 +875,17 @@ async function shutdown (signal) {
 process.on('SIGTERM', () => void shutdown('SIGTERM'))
 process.on('SIGINT', () => void shutdown('SIGINT'))
 process.on('unhandledRejection', e => logger.error({ err: e }, 'unhandled rejection'))
-main().catch(e => { logger.fatal({ err: e }, 'startup failed'); process.exit(1) })
 
-module.exports = { WhatsAppConnection, WhatsAppSessionManager, GlobalOutputGuard }
+/*
+ * Boot only when this file is the entry point.
+ *
+ * Without this guard, `require('./server')` from a test started a real HTTP
+ * server and a real WhatsApp connection — so the session manager could not be
+ * unit-tested at all, which is why the `stopping` latch and the pairing guard
+ * survived for so long. `npm start` still runs it exactly as before.
+ */
+if (require.main === module) {
+  main().catch(e => { logger.fatal({ err: e }, 'startup failed'); process.exit(1) })
+}
+
+module.exports = { WhatsAppConnection, WhatsAppSessionManager, GlobalOutputGuard, main }

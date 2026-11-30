@@ -284,7 +284,36 @@ Reason: ${lock.reason}` : ''}`)
     }
     return axyon.send(s, ctx.jid, m, axyon.helpAll(ctx.prefix))
   })
-  cmd('ping', 'core', '{p}ping', 'Check that Architect is awake.', async (s, m, ctx) => axyon.send(s, ctx.jid, m, `\ud83c\udfd3 *Pong* \u2014 ${W}`), { hidden: true })
+  /*
+   * PING — with real message latency.
+   *
+   * "Latency" here is the number a player actually cares about: how long it
+   * took from the moment they hit send to the moment the reply left the bot.
+   * That is measured from the transport's own message timestamp, so it includes
+   * the network hop, the queue, the database reads and the send itself — not a
+   * flattering internal timer that starts after all the slow work is done.
+   *
+   * `messageTimestamp` is unix SECONDS on both transports (Baileys and
+   * Telegram), so one implementation serves both. When it is missing — a
+   * synthetic message in a test, or a transport that does not supply it — the
+   * line is omitted rather than printing a fake 0 ms.
+   */
+  cmd('ping', 'core', '{p}ping', 'Check that Architect is awake, with message latency.', async (s, m, ctx) => {
+    const now = Date.now()
+    const sentAt = Number(m?.messageTimestamp || 0) * 1000
+    const lines = [`🏓 *Pong* — ${W}`]
+    if (sentAt > 0 && sentAt <= now) {
+      const ms = now - sentAt
+      /* A clock skew between the phone and the server can produce a negative
+       * or absurd value; only report a plausible one. */
+      if (ms < 120000) {
+        const verdict = ms < 400 ? '🟢 fast' : ms < 1200 ? '🟡 ok' : '🔴 slow'
+        lines.push(`⚡ *Latency* — \`${ms} ms\` ${verdict}`)
+      }
+    }
+    lines.push(`🕒 *Server time* — \`${new Date(now).toISOString().slice(11, 19)} UTC\``)
+    return axyon.send(s, ctx.jid, m, lines.join('\n'))
+  }, { hidden: true })
   cmd('top', 'core', '{p}top', 'The strongest hunters by level and XP.', async (s, m, ctx) => {
     const rows = await store.leaderboard(10)
     if (!rows.length) return axyon.send(s, ctx.jid, m, `${W}\n\nNo hunters have arisen yet.`)

@@ -298,7 +298,27 @@ function renderAccounts (items) {
   if (!el) return
   if (!items.length) { el.className = 'list empty'; el.textContent = 'No paired accounts yet.'; return }
   el.className = 'list'
-  el.innerHTML = items.map((a, i) => `<article class="panel account-card"><div class="panel-head"><div><p class="eyebrow">${i === 0 ? 'PRIMARY ARCHITECT' : 'ARCHITECT INSTANCE'}</p><h3>${esc(a.phone)}</h3><small class="muted">${esc(a.label || a.sessionId)}</small></div><span class="badge">${esc(a.paused ? 'Paused' : a.state)}</span></div><div class="detail-grid"><div><small>STORAGE</small><b>${esc(a.storage)}</b></div><div><small>MESSAGES</small><b>${Number(a.messagesHandled || 0).toLocaleString()}</b></div><div><small>UPTIME</small><b>${duration(a.uptimeSec)}</b></div></div><div class="actions"><button data-account-action="reconnect" data-session="${esc(a.sessionId)}">Reconnect</button><button data-account-action="pause" data-session="${esc(a.sessionId)}" data-paused="${a.paused ? '1' : '0'}">${a.paused ? 'Resume' : 'Pause'}</button>${i === 0 ? '' : `<button class="danger" data-account-action="remove" data-session="${esc(a.sessionId)}">Remove</button>`}</div></article>`).join('')
+  /*
+   * REMOVE IS AVAILABLE FOR A DEAD SESSION, INCLUDING THE PRIMARY.
+   *
+   * The old markup hid Remove on the first card unconditionally, so a
+   * logged-out primary could not be cleaned up from the dashboard at all — and
+   * because it also could not be re-paired, the account was stuck forever.
+   *
+   * A CONNECTED primary is still protected (the server refuses it too, so the
+   * rule cannot be bypassed by editing the page). A logged-out or disconnected
+   * one gets the button, because that is the session the operator needs to
+   * clear.
+   */
+  el.innerHTML = items.map((a, i) => {
+    const isPrimary = i === 0
+    const dead = a.state === 'logged-out' || a.state === 'disconnected' || a.state === 'failed'
+    const canRemove = !isPrimary || dead
+    const removeBtn = canRemove
+      ? `<button class="danger" data-account-action="remove" data-session="${esc(a.sessionId)}">Remove</button>`
+      : ''
+    return `<article class="panel account-card"><div class="panel-head"><div><p class="eyebrow">${isPrimary ? 'PRIMARY ARCHITECT' : 'ARCHITECT INSTANCE'}</p><h3>${esc(a.phone || 'Not paired')}</h3><small class="muted">${esc(a.label || a.sessionId)}</small></div><span class="badge">${esc(a.paused ? 'Paused' : a.state)}</span></div><div class="detail-grid"><div><small>STORAGE</small><b>${esc(a.storage)}</b></div><div><small>MESSAGES</small><b>${Number(a.messagesHandled || 0).toLocaleString()}</b></div><div><small>UPTIME</small><b>${duration(a.uptimeSec)}</b></div></div><div class="actions"><button data-account-action="reconnect" data-session="${esc(a.sessionId)}">Reconnect</button><button data-account-action="pause" data-session="${esc(a.sessionId)}" data-paused="${a.paused ? '1' : '0'}">${a.paused ? 'Resume' : 'Pause'}</button>${removeBtn}</div></article>`
+  }).join('')
   $$('[data-account-action]').forEach(b => { b.onclick = () => accountAction(b) })
 }
 
@@ -310,7 +330,8 @@ async function accountAction (b) {
     if (action === 'remove') {
       if (prompt('Type REMOVE to delete this paired session') !== 'REMOVE') return
       await api('actions/remove', { method: 'POST', body: JSON.stringify({ sessionId, confirm: 'REMOVE' }) })
-      toast('Instance removed')
+      toast('Session removed')
+      await refreshAccounts()
     } else if (action === 'pause') {
       await api('actions/pause', { method: 'POST', body: JSON.stringify({ sessionId, paused: b.dataset.paused !== '1' }) })
       toast('Instance updated')
@@ -327,6 +348,15 @@ async function accountAction (b) {
 }
 
 /* -------------------------------------------------------------- refresh */
+
+/** Re-reads the account list after a session action, so the card the operator
+ *  just changed reflects reality instead of waiting for the next poll. */
+async function refreshAccounts () {
+  try {
+    const overview = await api('overview')
+    renderAccounts(overview.accounts || [])
+  } catch { /* the poll will catch up */ }
+}
 
 async function refresh () {
   if (!can('overview.read')) return

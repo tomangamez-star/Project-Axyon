@@ -349,7 +349,11 @@ async function main () {
   await deliver(msg(OWNER, `!duel @${PLAYER}`, { fromMe: true }))
   const duelText = lastText(sock)
   ok('duel challenge created', /DUEL CHALLENGE/i.test(duelText), duelText.slice(0, 60))
-  const { database } = require('../src/auth-store')
+  /* `database` is imported at the top of this file. Re-declaring it here with
+   * `const` shadowed the module binding for the WHOLE of `main` and put every
+   * earlier use at line 198 into its temporal dead zone — the harness crashed
+   * with "Cannot access 'database' before initialization" before reaching any
+   * duel assertion. Use the module-level import. */
   const pending = (await database().query(
     "SELECT * FROM axyon_duels WHERE status='pending' ORDER BY id DESC LIMIT 1"
   )).rows[0]
