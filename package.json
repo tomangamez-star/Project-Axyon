@@ -16,7 +16,7 @@
     "verify": "node tools/verify-theme.js"
   },
   "dependencies": {
-    "@whiskeysockets/baileys": "7.0.0-rc14",
+    "@whiskeysockets/baileys": "https://github.com/WhiskeySockets/Baileys/releases/download/v7.0.1/baileys.tgz",
     "pg": "8.16.3",
     "pino": "9.4.0",
     "sharp": "0.35.4"
