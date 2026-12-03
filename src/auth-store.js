@@ -75,7 +75,7 @@ async function postgresAuthState (baileys, requestedSessionId) {
             const raw = rows.get(`key:${type}:${id}`)
             if (!raw) continue
             let value = decode(raw)
-            if (type === 'app-state-sync-key' && value && proto?.Message?.AppStateSyncKeyData) value = proto.Message.AppStateSyncKeyData.fromObject(value)
+            if (type === 'app-state-sync-key' && value && proto?.Message?.AppStateSyncKeyData) value = proto.Message.AppStateSyncKeyData.create(value)
             output[id] = value
           }
           return output
