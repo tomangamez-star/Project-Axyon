@@ -1,23 +1,21 @@
 'use strict'
 
 /*
- * Baileys 7.0.0-rc14 LID session churn fix.
+ * Baileys 7.0.1 LID session-churn compatibility patch for AXYON.
  *
- * In this release, getUSyncDevices() force-refreshes sessions for every LID
- * returned by USync, not just newly mapped identities. That can repeatedly
- * replace valid primary-phone Signal sessions and eventually break inbound
- * group sender-key decryption.
+ * Baileys 7.0.1 still force-refreshes Signal sessions for every LID returned
+ * by USync. Avoid replacing already-valid sessions: assertSessions(lids)
+ * creates only missing sessions.
  *
- * Keep this patch deliberately narrow and fail the build if upstream changes
- * the expected code: silently shipping an unpatched build would be unsafe.
+ * This is deliberately version-locked and fails closed if upstream changes
+ * the expected call, so future upgrades are reviewed rather than patched
+ * against unknown code.
  */
 
 const fs = require('node:fs')
 const path = require('node:path')
 
 const root = path.resolve(__dirname, '..')
-const pkgPath = path.join(root, 'node_modules/@whiskeysockets/baileys/package.json')
-const targetPath = path.join(root, 'node_modules/@whiskeysockets/baileys/lib/Socket/messages-send.js')
 
 function patchBaileys (projectRoot = root) {
   const packagePath = path.join(projectRoot, 'node_modules/@whiskeysockets/baileys/package.json')
@@ -28,8 +26,8 @@ function patchBaileys (projectRoot = root) {
   }
 
   const pkg = JSON.parse(fs.readFileSync(packagePath, 'utf8'))
-  if (pkg.version !== '7.0.0-rc14') {
-    throw new Error(`Expected Baileys 7.0.0-rc14, found ${pkg.version}; review the upstream code before changing this patch`)
+  if (pkg.version !== '7.0.1') {
+    throw new Error(`Expected Baileys 7.0.1, found ${pkg.version}; review upstream before changing this patch`)
   }
 
   const original = fs.readFileSync(sourcePath, 'utf8')
@@ -47,8 +45,7 @@ function patchBaileys (projectRoot = root) {
     throw new Error(`Expected one LID session-refresh call, found ${matches.length}; refusing an ambiguous patch`)
   }
 
-  const patched = original.replace(target, 'await assertSessions(lids)')
-  fs.writeFileSync(sourcePath, patched)
+  fs.writeFileSync(sourcePath, original.replace(target, 'await assertSessions(lids)'))
   console.log('[baileys-patch] Disabled forced recreation of already-valid LID Signal sessions')
   return { changed: true, alreadyPatched: false }
 }
