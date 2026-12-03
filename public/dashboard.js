@@ -610,7 +610,31 @@ $('#pauseBtn').onclick = async () => {
 
 $('#takeoverBtn').onclick = async () => {
   if (!confirm('Take control from the other running process?')) return
-  try { await api('actions/takeover', { method: 'POST', body: '{}' }); toast('Control takeover requested'); setTimeout(refresh, 2500) } catch (e) { toast(e.message) }
+  const button = $('#takeoverBtn')
+  button.disabled = true
+  try {
+    await api('actions/takeover', { method: 'POST', body: '{}' })
+    toast('Takeover requested. Waiting for the other instance to stand down…')
+
+    // The waiting lease claimant retries every 5 seconds, and the old
+    // owner's heartbeat can take up to 10 seconds to notice the transfer.
+    // Poll the real overview state instead of refreshing only once at 2.5s.
+    let active = false
+    for (let attempt = 0; attempt < 24; attempt++) {
+      await new Promise(resolve => setTimeout(resolve, 1000))
+      await refresh()
+      if (overview?.instance?.owned) {
+        active = true
+        break
+      }
+    }
+    toast(active ? 'Architect control transferred successfully.' : 'Takeover was requested, but this instance is still waiting. Check the deployment logs.')
+  } catch (e) {
+    toast(e.message)
+  } finally {
+    button.disabled = false
+    await refresh()
+  }
 }
 
 $('#removeAllBtn').onclick = async () => {
