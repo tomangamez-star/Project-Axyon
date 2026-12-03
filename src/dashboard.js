@@ -833,9 +833,16 @@ function createDashboard ({ sessions, database, lease, logger }) {
         const action = url.pathname.split('/').pop()
         /* Every one of these touches a live WhatsApp session: admin only. */
         if (!await requireAuth(req, res, 'overview.control', true)) return true
-        if (!lease.status().owned) { json(res, 409, { ok: false, error: 'This deployment is in standby. Take control first.' }); return true }
         const input = await body(req)
-        if (action === 'takeover') { await lease.forceTakeover(); json(res, 200, { ok: true, message: 'Control claimed.' }); return true }
+        // Takeover is the one control action that MUST be available while this
+        // deployment is in standby. Keep it behind the same admin + CSRF gate,
+        // but handle it before rejecting non-owners below.
+        if (action === 'takeover') {
+          await lease.forceTakeover()
+          json(res, 202, { ok: true, message: 'Takeover requested. Waiting for the previous instance to stand down.' })
+          return true
+        }
+        if (!lease.status().owned) { json(res, 409, { ok: false, error: 'This deployment is in standby. Take control first.' }); return true }
         if (action === 'reconnect') { await sessions.reconnect(input.sessionId || sessions.status().primary?.sessionId); json(res, 200, { ok: true, message: 'Reconnect started' }); return true }
         if (action === 'pause') { const wa = sessions.setPaused(input.sessionId || sessions.status().primary?.sessionId, !!input.paused); json(res, 200, { ok: true, paused: wa.paused }); return true }
         if (action === 'pair') { const result = await sessions.pair(input.phone, input.label || 'Architect Instance', input.accountType || 'primary'); json(res, 200, { ok: true, sessionId: result.id, accountType: result.accountType, code: formatPairingCode(result.code) }); return true }
