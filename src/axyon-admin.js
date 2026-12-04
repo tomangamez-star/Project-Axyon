@@ -206,6 +206,14 @@ function createAxyonAdmin ({ logger }) {
         }
         if (input.groupRegistrationRequired !== undefined) patch.groupRegistrationRequired = !!input.groupRegistrationRequired
         if (input.duelAutoPromote !== undefined) patch.duelAutoPromote = !!input.duelAutoPromote
+        if (input.autoCardSpawnGroups !== undefined) {
+          if (!Array.isArray(input.autoCardSpawnGroups)) return { ok: false, message: 'Automatic card spawn groups must be a list.' }
+          const registered = await store.groups()
+          const allowed = new Set(registered.filter(g => g.enabled && String(g.group_jid || '').endsWith('@g.us')).map(g => String(g.group_jid)))
+          const selected = [...new Set(input.autoCardSpawnGroups.map(String))]
+          if (selected.some(jid => !allowed.has(jid))) return { ok: false, message: 'Select only active registered groups.' }
+          patch.autoCardSpawnGroups = selected
+        }
 
         /*
          * CREATORS

@@ -46,7 +46,8 @@ const DEFAULT_SETTINGS = {
   /* The in-bot assistant. It explains commands; it cannot run them. */
   aiEnabled: true,
   aiModel: '',
-  aiTimeoutMs: 12000
+  aiTimeoutMs: 12000,
+  autoCardSpawnGroups: []
 }
 
 const ORIGINAL_STAGES = [
@@ -1823,17 +1824,17 @@ async function clearVisual (mode) {
 /*
  * ARMOR
  * -----
- * Five tiers, fixed prices and durability. A suit absorbs a flat amount of
- * incoming damage per hit and loses one durability point per completed battle
+ * Five tiers, fixed prices and durability. Armor HP resets every battle;
+ * permanent durability loses one point per completed battle.
  * it was worn in. At zero durability it is broken permanently — it is not
  * deleted, so the player can still see what they lost.
  */
 const ARMOR_TIERS = [
-  { tier: 1, protection: 100, zen: 10000, durability: 10 },
-  { tier: 2, protection: 200, zen: 20000, durability: 15 },
-  { tier: 3, protection: 300, zen: 30000, durability: 20 },
-  { tier: 4, protection: 400, zen: 40000, durability: 25 },
-  { tier: 5, protection: 500, zen: 50000, durability: 30 }
+  { tier: 1, protection: 200, zen: 10000, durability: 10 },
+  { tier: 2, protection: 400, zen: 20000, durability: 15 },
+  { tier: 3, protection: 600, zen: 30000, durability: 20 },
+  { tier: 4, protection: 800, zen: 40000, durability: 25 },
+  { tier: 5, protection: 1000, zen: 50000, durability: 30 }
 ]
 
 function armorTier (tier) {

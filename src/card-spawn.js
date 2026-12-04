@@ -265,8 +265,16 @@ function buildCard (character, tier) {
   }
 }
 
-async function enabledGroups () {
-  return (await store.groups()).filter(g => g.enabled && String(g.group_jid || '').endsWith('@g.us'))
+function filterAutoGroups (groups = [], selectedIds = []) {
+  const selected = new Set((Array.isArray(selectedIds) ? selectedIds : []).map(String))
+  return (groups || []).filter(g => g.enabled && String(g.group_jid || '').endsWith('@g.us') && selected.has(String(g.group_jid)))
+}
+
+async function enabledGroups (auto = false) {
+  const groups = (await store.groups()).filter(g => g.enabled && String(g.group_jid || '').endsWith('@g.us'))
+  if (!auto) return groups
+  const settings = await store.settings()
+  return filterAutoGroups(groups, settings.autoCardSpawnGroups)
 }
 
 async function safeText (sock, jid, text, quoted) {
@@ -277,8 +285,8 @@ async function createAndBroadcast (sock, options = {}) {
   if (running) return { ok: false, reason: 'A card spawn is already running.' }
   running = true
   try {
-    const groups = await enabledGroups()
-    if (!groups.length) return { ok: false, reason: 'No registered, enabled groups are available for card drops.' }
+    const groups = await enabledGroups(!!options.auto)
+    if (!groups.length) return { ok: false, reason: options.auto ? 'No registered groups are selected for automatic card drops.' : 'No registered, enabled groups are available for card drops.' }
     const destinations = new Map(groups.map(g => [g.group_jid, null]))
     if (options.announceJid) destinations.set(options.announceJid, options.quoted || null)
 
@@ -373,7 +381,7 @@ async function createAndBroadcast (sock, options = {}) {
     return { ok: true, card: created, code: created.claim_code, sent, total: destinations.size, tier, renderer: renderer.key }
   } catch (error) {
     console.error('[AXYON cards] spawn failed:', error?.stack || error)
-    const failedGroups = await enabledGroups().catch(() => [])
+    const failedGroups = await enabledGroups(!!options.auto).catch(() => [])
     for (const group of failedGroups) await safeText(sock, group.group_jid, `⚠️ *AXYON CARD FORGE FAILED*\n\n${error.message}`)
     if (options.announceJid && !failedGroups.some(g => g.group_jid === options.announceJid)) {
       await safeText(sock, options.announceJid, `⚠️ Card generation failed: ${error.message}`, options.quoted)
@@ -461,7 +469,7 @@ async function tick () {
     const state = await store.cardSpawnState()
     const last = state?.last_auto_spawn_at ? new Date(state.last_auto_spawn_at).getTime() : 0
     if (now - last < AUTO_INTERVAL_MS) return
-    const groups = await enabledGroups()
+    const groups = await enabledGroups(true)
     if (!groups.length) return
     lastAutoAttemptAt = now
     await createAndBroadcast(activeSocket, { auto: true })
@@ -500,5 +508,6 @@ module.exports = {
   renderUpdatedArtwork,
   rendererFor,
   renderers,
-  artwork
+  artwork,
+  filterAutoGroups
 }

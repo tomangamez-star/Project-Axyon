@@ -537,7 +537,7 @@ Reason: ${lock.reason}` : ''}`)
       const rows = store.ARMOR_TIERS.map(t => {
         const requiredRank = store.RANKS[Math.min(t.tier - 1, store.RANKS.length - 1)]
         const unlocked = t.tier <= maxTier
-        return `${unlocked ? '🔓' : '🔒'} *TIER ${t.tier}* · ${requiredRank} Rank\n  Protection ${T.b(String(t.protection))} · ${t.zen.toLocaleString('en-US')} Zen · ${t.durability} durability`
+        return `${unlocked ? '🔓' : '🔒'} *TIER ${t.tier}* · ${requiredRank} Rank\n  Armor HP ${T.b(String(t.tier * 200))} per battle · ${t.zen.toLocaleString('en-US')} Zen · ${t.durability} battles`
       })
       return send([W, '', '🛡️ *ARMOR SHOP*', '', `Your rank: *${player?.rank || 'E'}* · Highest unlocked: *Tier ${maxTier}*`, '', ...rows, '', `Buy with *${ctx.prefix}armor buy <tier>*`].join('\n'))
     }
@@ -547,7 +547,7 @@ Reason: ${lock.reason}` : ''}`)
       const all = await store.armorFor(ctx.userId)
       if (!all.length) return send(`🛡️ You own no armor. Browse *${ctx.prefix}armor shop* to see the tiers unlocked by your rank.`)
       const worn = suit
-        ? `*WORN* — Tier ${suit.tier} · Protection ${T.b(String(suit.protection))}\nDurability ${suit.durability}/${suit.maxDurability}`
+        ? `*WORN* — Tier ${suit.tier} · Armor HP ${T.b(String(suit.tier * 200))} per battle\nDurability ${suit.durability}/${suit.maxDurability} battles`
         : '*WORN* — nothing equipped'
       const owned = all.map(a => `• #${a.id} Tier ${a.tier} — ${a.durability}/${a.maxDurability} · ${a.broken ? '💀 broken' : a.equipped ? '✅ worn' : 'stored'}`)
       return send([W, '', '🛡️ *ARMOR STATUS*', '', worn, '', '*OWNED*', ...owned].join('\n'))
@@ -558,7 +558,7 @@ Reason: ${lock.reason}` : ''}`)
       if (!tier) return send(`Usage: *${ctx.prefix}armor buy <1-5>* — your rank determines which tiers are unlocked.`)
       try {
         const suit = await store.buyArmor(ctx.userId, tier)
-        return send(`🛡️ *ARMOR ACQUIRED*\n\nTier ${suit.tier} · Protection ${T.b(String(suit.protection))}\nDurability ${suit.durability}/${suit.maxDurability}\n\nWear it with *${ctx.prefix}armor equip ${suit.id}*.`)
+        return send(`🛡️ *ARMOR ACQUIRED*\n\nTier ${suit.tier} · Armor HP ${T.b(String(suit.tier * 200))} per battle\nDurability ${suit.durability}/${suit.maxDurability} battles\n\nWear it with *${ctx.prefix}armor equip ${suit.id}*.`)
       } catch (e) { return send(`❌ ${e.message}`) }
     }
 
@@ -574,7 +574,7 @@ Reason: ${lock.reason}` : ''}`)
           suit = await store.equipArmor(ctx.userId, all[0].id)
         }
       } catch (e) { return send(`❌ ${e.message}`) }
-      return send(`✅ Wearing *Tier ${suit.tier}* armor — Protection ${T.b(String(suit.protection))}, durability ${suit.durability}/${suit.maxDurability}.`)
+      return send(`✅ Wearing *Tier ${suit.tier}* armor — Armor HP ${T.b(String(suit.tier * 200))} per battle, durability ${suit.durability}/${suit.maxDurability} battles.`)
     }
 
     if (sub === 'unequip' || sub === 'remove') {
@@ -874,10 +874,12 @@ Recipe: *${combos.formatRecipe(combo, ctx.prefix)}*` : `✅ ${row.combo_key}`
         if (!member) return axyon.send(s, ctx.jid, m, `Player ${id} must use *${ctx.prefix}arise* before the party can enter.`)
         if (await store.getBattle(id)) return axyon.send(s, ctx.jid, m, `Player *${member.name || id}* already has an active battle.`)
         if (await store.activeDuelForUser(id).catch(() => null)) return axyon.send(s, ctx.jid, m, `Player *${member.name || id}* is already in a duel.`)
+        const suit = await store.equippedArmor(id).catch(() => null)
         players[id] = {
           hp: member.hp, maxHp: member.maxHp,
           energy: member.powerEnergy, maxEnergy: member.maxPowerEnergy,
           mp: member.mp, maxMp: member.maxMp,
+          armorHp: suit ? Number(suit.tier) * 200 : 0,
           fatigue: member.fatigue || 0, guard: 0, evading: false, healsLeft: ctx.settings.selfHealPerCombat
         }
       }

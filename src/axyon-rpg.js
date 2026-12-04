@@ -639,7 +639,8 @@ function createAxyon ({ economy, logger, sendButtons } = {}) {
       fatigue: Math.max(0, Number(p.fatigue) || 0),
       turn: 1,
       healsLeft: ctx.settings.selfHealPerCombat,
-      guard: 0
+      guard: 0,
+      armorHp: null
     }
     await store.setBattle(ctx.userId, b)
     await store.log(ctx.userId, 'battle_start', String(stage.ordinal), { enemy: enemy.name })
@@ -1143,20 +1144,17 @@ function createAxyon ({ economy, logger, sendButtons } = {}) {
           else if (dodge.result === 'partial') hit = Math.max(1, Math.round(hit * dodge.damageMultiplier))
           note += ` · ${dodge.result.toUpperCase()} DODGE`
         }
+        if (partySuit) {
+          if (playerState.armorHp == null) playerState.armorHp = armorLib.maxBattleHp(partySuit)
+          const soaked = armorLib.absorb(hit, partySuit, playerState.armorHp)
+          playerState.armorHp = soaked.armorHp
+          hit = soaked.damage
+          if (soaked.absorbed > 0) note += ` · armor ${soaked.absorbed} absorbed (${playerState.armorHp}/${armorLib.maxBattleHp(partySuit)} armor HP)`
+        }
         playerState.hp = Math.max(0, Number(playerState.hp) - hit)
         playerState.guard = 0
         playerState.evading = false
         if (hit > 0) note += ` · enemy hit ${hit}`
-      }
-      /* Party members wear armor too — same formula as solo. */
-      if (partySuit) {
-        const beforeHp = Number(playerState.hp)
-        const rawHit = Math.max(0, Number(playerState.maxHp) - beforeHp)
-        const soaked = armorLib.absorb(rawHit, partySuit)
-        if (soaked.absorbed > 0) {
-          playerState.hp = Math.min(Number(playerState.maxHp), beforeHp + soaked.absorbed)
-          note += ` · armor ${soaked.absorbed} absorbed`
-        }
       }
       if (action !== 'retreat') playerState.energy = Math.min(Number(playerState.maxEnergy) || 0, Number(playerState.energy) + ENERGY_REGEN_PER_TURN)
       currentBattle.players[actorId] = playerState
@@ -1216,6 +1214,7 @@ function createAxyon ({ economy, logger, sendButtons } = {}) {
           if (!player || !memberState) continue
           const p = store.rollDay(player)
           p.battlesSinceRest = Math.max(0, Number(p.battlesSinceRest) || 0) + 1
+          await armorLib.wearAfterBattle(id).catch(() => null)
           p.fatigue = combatMechanics.fatigueValue(memberState.fatigue)
           p.fatigueUpdatedAt = new Date().toISOString()
           p.powerEnergy = Math.max(0, Math.min(p.maxPowerEnergy, Number(memberState.energy) || 0))
@@ -1565,14 +1564,16 @@ function createAxyon ({ economy, logger, sendButtons } = {}) {
       b.evade = false
       b.dodgeBonus = 0
     }
-    /* A worn suit absorbs a flat slice of the hit that just landed. */
+    /* Temporary armor HP is per battle; permanent durability is spent once at battle end. */
     const wornSuit = await store.equippedArmor(ctx.userId).catch(() => null)
     if (wornSuit) {
-      const soaked = armorLib.absorb(hit, wornSuit)
+      if (b.armorHp == null) b.armorHp = armorLib.maxBattleHp(wornSuit)
+      const soaked = armorLib.absorb(hit, wornSuit, b.armorHp)
+      b.armorHp = soaked.armorHp
       if (soaked.absorbed > 0) {
         hit = soaked.damage
         blocked += soaked.absorbed
-        note += `\n\ud83d\udee1\ufe0f Armor absorbed *${soaked.absorbed}*.`
+        note += `\n🛡️ Armor absorbed *${soaked.absorbed}*. Armor HP: *${b.armorHp}/${armorLib.maxBattleHp(wornSuit)}*.`
       }
     }
     b.playerHp -= hit
@@ -1594,9 +1595,17 @@ function createAxyon ({ economy, logger, sendButtons } = {}) {
     if (b.enemy.npc && b.enemy.signatureMove && b.turn % 3 === 0) {
       const move = npc.npcMoveDamage(b.enemy)
       if (move.damaging && move.final > 0) {
-        b.playerHp -= move.final
-        b.damageTaken = Math.max(0, Number(b.damageTaken) || 0) + move.final
-        note += `\n\u2728 ${b.enemy.name} uses *${b.enemy.signature}* for *${move.final}* damage.`
+        let extraDamage = move.final
+        if (wornSuit) {
+          if (b.armorHp == null) b.armorHp = armorLib.maxBattleHp(wornSuit)
+          const soaked = armorLib.absorb(extraDamage, wornSuit, b.armorHp)
+          b.armorHp = soaked.armorHp
+          extraDamage = soaked.damage
+          if (soaked.absorbed > 0) note += `\n🛡️ Armor absorbed *${soaked.absorbed}* of the signature attack.`
+        }
+        b.playerHp -= extraDamage
+        b.damageTaken = Math.max(0, Number(b.damageTaken) || 0) + extraDamage
+        note += `\n\u2728 ${b.enemy.name} uses *${b.enemy.signature}* for *${extraDamage}* damage.`
       } else if (b.enemy.signature) {
         note += `\n\u2728 ${b.enemy.name} invokes *${b.enemy.signature}*.`
       }
@@ -1906,19 +1915,16 @@ function createAxyon ({ economy, logger, sendButtons } = {}) {
             actionNote += ' · PARTIAL DODGE'
           } else actionNote += ' · DODGE FAILED'
         }
+        const defenderSuit = duelArmor.get(String(targetId))
+        if (defenderSuit) {
+          if (state.armorHp?.[targetId] == null) state.armorHp[targetId] = armorLib.maxBattleHp(defenderSuit)
+          const soaked = armorLib.absorb(finalDamage, defenderSuit, state.armorHp[targetId])
+          state.armorHp[targetId] = soaked.armorHp
+          finalDamage = soaked.damage
+          if (soaked.absorbed > 0) actionNote += ` · ARMOR ${soaked.absorbed} absorbed (${soaked.armorHp}/${armorLib.maxBattleHp(defenderSuit)} armor HP)`
+        }
         state.hp[targetId] = Math.max(0, targetHp - finalDamage)
         if (finalDamage) actionNote += ` · ${finalDamage} dealt`
-      }
-
-      /* The defender's worn suit soaks part of whatever landed. */
-      const defenderSuit = duelArmor.get(String(targetId))
-      if (defenderSuit) {
-        const before = Math.max(0, Number(state.hp[targetId]) || 0)
-        const soaked = armorLib.absorb(Math.max(0, targetHp - before), defenderSuit)
-        if (soaked.absorbed > 0) {
-          state.hp[targetId] = Math.min(Number(state.maxHp[targetId] || target.maxHp), before + soaked.absorbed)
-          actionNote += ` · ARMOR ${soaked.absorbed} absorbed`
-        }
       }
 
       state.round = Math.max(1, Number(state.round) || 1)
@@ -2224,6 +2230,7 @@ function createAxyon ({ economy, logger, sendButtons } = {}) {
       turn: String(a.userId),
       round: 1,
       hp: { [a.userId]: a.hp, [b.userId]: b.hp },
+      armorHp: {},
       maxHp: { [a.userId]: a.maxHp, [b.userId]: b.maxHp },
       energy: { [a.userId]: a.powerEnergy, [b.userId]: b.powerEnergy },
       maxEnergy: { [a.userId]: a.maxPowerEnergy, [b.userId]: b.maxPowerEnergy },
