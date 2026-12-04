@@ -298,6 +298,19 @@ const A = (() => {
     </div>
 
     <div class="panel">
+      <div class="panel-head"><div><p class="eyebrow">COMMUNITY</p><h3>Daily Arena</h3><p class="muted">Only selected active registered groups receive the automatic daily anime debate poll. Manual !arena polls remain available independently.</p></div></div>
+      <div class="admin-grid" id="autoArenaGroupList">${(data.groups || []).filter(g => g.enabled && g.jid && String(g.jid).endsWith('@g.us')).length ? (data.groups || []).filter(g => g.enabled && g.jid && String(g.jid).endsWith('@g.us')).map(g => `<label class="admin-field" style="display:flex;align-items:center;gap:10px"><input type="checkbox" class="auto-arena-group" value="${esc(g.jid)}"${(Array.isArray(s.autoArenaGroups) ? s.autoArenaGroups : []).includes(g.jid) ? ' checked' : ''}><span>${esc(g.name || g.jid)}<br><small class="muted">${esc(g.jid)}</small></span></label>`).join('') : '<p class="admin-note">No active registered groups are available.</p>'}</div>
+      <div class="admin-grid">
+        <label class="admin-field"><small>Daily posting time (Africa/Lagos)</small><input id="arenaDailyTime" type="time" value="${esc(s.arenaDailyTime || '18:00')}"></label>
+        <label class="admin-field"><small>Voting duration (minutes)</small><input id="arenaDurationMinutes" type="number" min="5" max="1440" value="${Number(s.arenaDurationMinutes || 360)}"></label>
+        <label class="admin-field"><small>Automatically pin poll</small><select id="arenaAutoPin"><option value="1"${s.arenaAutoPin !== false ? ' selected' : ''}>Yes</option><option value="0"${s.arenaAutoPin === false ? ' selected' : ''}>No</option></select></label>
+        <label class="admin-field"><small>AI final analysis</small><select id="arenaAiVerdict"><option value="1"${s.arenaAiVerdict !== false ? ' selected' : ''}>Yes</option><option value="0"${s.arenaAiVerdict === false ? ' selected' : ''}>No</option></select></label>
+      </div>
+      <p class="admin-note">Time uses Nigeria time (Africa/Lagos). WhatsApp does not provide a reliable poll-expiry control: AXYON records the deadline and announces the result, but the original poll may still accept votes after closing.</p>
+      <div class="admin-row"><button class="primary" id="saveArenaSettings">Save Daily Arena settings</button></div>
+    </div>
+
+    <div class="panel">
       <div class="panel-head"><div><p class="eyebrow">GAMEPLAY</p><h3>Limits</h3></div></div>
     <div class="admin-grid">
       <label class="admin-field"><small>Default prefix</small><input id="setPrefix" value="${esc(s.prefix)}" maxlength="3"></label>
@@ -462,6 +475,15 @@ const A = (() => {
     const saveAutoCardSpawnGroups = host.querySelector('#saveAutoCardSpawnGroups')
     if (saveAutoCardSpawnGroups) saveAutoCardSpawnGroups.onclick = () => act('settings', {
       autoCardSpawnGroups: [...host.querySelectorAll('.auto-card-spawn-group:checked')].map(el => el.value)
+    }).catch(() => {})
+
+    const saveArenaSettings = host.querySelector('#saveArenaSettings')
+    if (saveArenaSettings) saveArenaSettings.onclick = () => act('settings', {
+      autoArenaGroups: [...host.querySelectorAll('.auto-arena-group:checked')].map(el => el.value),
+      arenaDailyTime: host.querySelector('#arenaDailyTime').value,
+      arenaDurationMinutes: host.querySelector('#arenaDurationMinutes').value,
+      arenaAutoPin: host.querySelector('#arenaAutoPin').value === '1',
+      arenaAiVerdict: host.querySelector('#arenaAiVerdict').value === '1'
     }).catch(() => {})
 
     const saveSettings = host.querySelector('#saveSettings')
