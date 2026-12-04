@@ -292,6 +292,12 @@ const A = (() => {
     </div>
 
     <div class="panel">
+      <div class="panel-head"><div><p class="eyebrow">CARD FORGE</p><h3>Automatic card spawn groups</h3><p class="muted">Only selected active registered groups receive scheduled automatic card spawns. Manual card broadcasts are unchanged.</p></div></div>
+      <div class="admin-grid" id="autoCardSpawnGroupList">${(data.groups || []).filter(g => g.enabled && g.jid && String(g.jid).endsWith('@g.us')).length ? (data.groups || []).filter(g => g.enabled && g.jid && String(g.jid).endsWith('@g.us')).map(g => `<label class="admin-field" style="display:flex;align-items:center;gap:10px"><input type="checkbox" class="auto-card-spawn-group" value="${esc(g.jid)}"${(Array.isArray(s.autoCardSpawnGroups) ? s.autoCardSpawnGroups : []).includes(g.jid) ? ' checked' : ''}><span>${esc(g.name || g.jid)}<br><small class="muted">${esc(g.jid)}</small></span></label>`).join('') : '<p class="admin-note">No active registered groups are available.</p>'}</div>
+      <div class="admin-row"><button class="primary" id="saveAutoCardSpawnGroups">Save automatic spawn groups</button></div>
+    </div>
+
+    <div class="panel">
       <div class="panel-head"><div><p class="eyebrow">GAMEPLAY</p><h3>Limits</h3></div></div>
     <div class="admin-grid">
       <label class="admin-field"><small>Default prefix</small><input id="setPrefix" value="${esc(s.prefix)}" maxlength="3"></label>
@@ -452,6 +458,11 @@ const A = (() => {
       const kind = host.querySelector('#authKind').value
       act(kind === 'number' ? 'number-add' : 'role-add', { userId, role: 'rhm' }).catch(() => {})
     }
+
+    const saveAutoCardSpawnGroups = host.querySelector('#saveAutoCardSpawnGroups')
+    if (saveAutoCardSpawnGroups) saveAutoCardSpawnGroups.onclick = () => act('settings', {
+      autoCardSpawnGroups: [...host.querySelectorAll('.auto-card-spawn-group:checked')].map(el => el.value)
+    }).catch(() => {})
 
     const saveSettings = host.querySelector('#saveSettings')
     if (saveSettings) saveSettings.onclick = () => act('settings', {
