@@ -44,10 +44,29 @@ function ctx (over = {}) {
 
 /* ------------------------------------------------------------ absorb rules */
 
-test('armor absorbs its protection from a hit and never goes negative', () => {
-  const out = armor.absorb(250, suit({ protection: 100 }))
-  assert.equal(out.absorbed, 100)
-  assert.equal(out.damage, 150)
+test('armor absorbs the full hit until its per-battle armor HP runs out', () => {
+  const out = armor.absorb(150, suit({ protection: 200 }), 200)
+  assert.equal(out.absorbed, 150)
+  assert.equal(out.damage, 0)
+  assert.equal(out.armorHp, 50)
+})
+
+test('legacy armor rows use the new tier HP even if their stored protection is old', () => {
+  assert.equal(armor.maxBattleHp(suit({ tier: 1, protection: 100 })), 200)
+  assert.equal(armor.maxBattleHp(suit({ tier: 5, protection: 500 })), 1000)
+})
+
+test('armor HP empties before overflow damage reaches player HP', () => {
+  const out = armor.absorb(260, suit({ protection: 200 }), 200)
+  assert.equal(out.absorbed, 200)
+  assert.equal(out.damage, 60)
+  assert.equal(out.armorHp, 0)
+})
+
+test('armor HP stays empty for later hits in the same battle', () => {
+  const out = armor.absorb(25, suit({ protection: 200 }), 0)
+  assert.equal(out.absorbed, 0)
+  assert.equal(out.damage, 25)
 })
 
 test('armor cannot absorb more than the hit itself', () => {
@@ -74,12 +93,12 @@ test('no armor at all leaves the hit untouched', () => {
   assert.equal(out.damage, 250)
 })
 
-test('tier protection scales exactly as the shop table says', () => {
-  const expected = { 1: 100, 2: 200, 3: 300, 4: 400, 5: 500 }
+test('tier armor HP scales exactly as the shop table says', () => {
+  const expected = { 1: 200, 2: 400, 3: 600, 4: 800, 5: 1000 }
   for (const [tier, protection] of Object.entries(expected)) {
     const spec = store.armorTier(Number(tier))
     assert.equal(spec.protection, protection, `tier ${tier} protection`)
-    assert.equal(armor.absorb(1000, suit({ protection: spec.protection })).absorbed, protection)
+    assert.equal(armor.absorb(2000, suit({ tier: spec.tier, protection: spec.protection })).absorbed, protection)
   }
 })
 
@@ -90,11 +109,11 @@ test('armor tiers unlock progressively by hunter rank', () => {
 
 test('the shop table matches the published prices and durability', () => {
   const expected = [
-    { tier: 1, protection: 100, zen: 10000, durability: 10 },
-    { tier: 2, protection: 200, zen: 20000, durability: 15 },
-    { tier: 3, protection: 300, zen: 30000, durability: 20 },
-    { tier: 4, protection: 400, zen: 40000, durability: 25 },
-    { tier: 5, protection: 500, zen: 50000, durability: 30 }
+    { tier: 1, protection: 200, zen: 10000, durability: 10 },
+    { tier: 2, protection: 400, zen: 20000, durability: 15 },
+    { tier: 3, protection: 600, zen: 30000, durability: 20 },
+    { tier: 4, protection: 800, zen: 40000, durability: 25 },
+    { tier: 5, protection: 1000, zen: 50000, durability: 30 }
   ]
   assert.deepEqual(store.ARMOR_TIERS, expected)
 })
@@ -346,13 +365,12 @@ test('!system clean never touches player progress', async () => {
 /* ------------------------------------------------------- integration flows */
 
 test('a player buys armor, wears it, takes a hit and keeps the remainder', async () => {
-  /* The full chain the spec asks for, using the real absorb() the combat
-   * paths call: buy tier 2 (200 protection), equip, take a 350 hit. */
+  /* Tier 2 has 400 temporary armor HP; the 450 hit overflows by 50. */
   const spec = store.armorTier(2)
   const bought = suit({ tier: 2, protection: spec.protection, durability: spec.durability, maxDurability: spec.durability })
-  const hit = armor.absorb(350, bought)
-  assert.equal(hit.absorbed, 200)
-  assert.equal(hit.damage, 150, 'the player still takes the unabsorbed remainder')
+  const hit = armor.absorb(450, bought)
+  assert.equal(hit.absorbed, 400)
+  assert.equal(hit.damage, 50, 'the player takes only damage beyond the armor HP')
 })
 
 test('durability wear is one point per battle, not per hit', async () => {

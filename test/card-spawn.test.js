@@ -21,6 +21,18 @@ test('automatic card spawn interval is one hour and new drops expire after 30 da
   assert.equal(spawn.CARD_VALIDITY_DAYS, 30)
 })
 
+
+test('automatic spawns are restricted to selected active registered groups', () => {
+  const groups = [
+    { group_jid: 'one@g.us', enabled: true },
+    { group_jid: 'two@g.us', enabled: true },
+    { group_jid: 'off@g.us', enabled: false },
+    { group_jid: 'not-a-group@s.whatsapp.net', enabled: true }
+  ]
+  assert.deepEqual(spawn.filterAutoGroups(groups, ['two@g.us', 'off@g.us', 'not-a-group@s.whatsapp.net']).map(g => g.group_jid), ['two@g.us'])
+  assert.deepEqual(spawn.filterAutoGroups(groups, []).map(g => g.group_jid), [])
+})
+
 test('Old Gen remains the automatic drop renderer while AI Custom is available for Card Studio', () => {
   assert.deepEqual(spawn.renderers.map(x => x.key), ['old-gen', 'ai-custom'])
   assert.equal(spawn.renderers[0].render, oldGen)
