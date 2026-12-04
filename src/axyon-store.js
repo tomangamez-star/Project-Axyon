@@ -47,7 +47,12 @@ const DEFAULT_SETTINGS = {
   aiEnabled: true,
   aiModel: '',
   aiTimeoutMs: 12000,
-  autoCardSpawnGroups: []
+  autoCardSpawnGroups: [],
+  autoArenaGroups: [],
+  arenaDailyTime: '18:00',
+  arenaDurationMinutes: 360,
+  arenaAutoPin: true,
+  arenaAiVerdict: true
 }
 
 const ORIGINAL_STAGES = [

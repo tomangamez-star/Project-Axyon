@@ -16,6 +16,7 @@ const floorStory = require('./floor-story')
 const T = require('./theme')
 const items = require('./axyon-items')
 const cardSpawner = require('./card-spawn')
+const dailyArena = require('./daily-arena')
 const classes = require('./axyon-classes')
 const modesLib = require('./axyon-modes')
 const guild = require('./axyon-guild')
@@ -43,7 +44,7 @@ function withTimeout (promise, ms) {
 }
 
 /* Commands that must work before a player has registered. */
-const OPEN_BEFORE_ARISE = new Set(['arise', 'help', 'ping', 'register', 'group', 'unregister', 'groups', 'prefix', 'numbers', 'rhm', 'stage', 'flooradmin', 'modes', 'visual', 'economy', 'reset', 'grantcard', 'spawncard', 'cardadmin', 'classadmin', 'top', 'story', 'aura', 'feedback', 'room', 'roomtype', 'mode', 'modes', 'collab', 'purge', 'resetall', 'givezen', 'takezen', 'givecoins', 'takecoins', 'setlevel', 'setrank', 'setgrade', 'setwins', 'givepoints', 'cc'])
+const OPEN_BEFORE_ARISE = new Set(['arise', 'help', 'ping', 'register', 'group', 'unregister', 'groups', 'prefix', 'numbers', 'rhm', 'stage', 'flooradmin', 'modes', 'visual', 'economy', 'reset', 'grantcard', 'spawncard', 'cardadmin', 'classadmin', 'top', 'story', 'aura', 'feedback', 'arena', 'room', 'roomtype', 'mode', 'modes', 'collab', 'purge', 'resetall', 'givezen', 'takezen', 'givecoins', 'takecoins', 'setlevel', 'setrank', 'setgrade', 'setwins', 'givepoints', 'cc'])
 
 const MODE_LIST = {
   duel: { name: 'Duel', blurb: 'One player against another player.' },
@@ -1928,7 +1929,7 @@ Accept with *${ctx.prefix}duel accept*.`)
     battle: 'combat', dungeon: 'dungeon', duel: 'duel', cards: 'cards'
   }
   function featureFor (command) {
-    if (command.name === 'mode') return null // mode checks the selected adventure's registration feature itself
+    if (command.name === 'mode' || command.name === 'arena') return null // mode/arena are available to every registered group
     if (command.name === 'fight') return ['combat', 'dungeon', 'duel']
     if (command.name === 'collab') return 'collab'
     if (command.name === 'flooradmin') return 'dungeon'
@@ -3895,6 +3896,55 @@ Start with *${ctx.prefix}guild squad start*.`)
   if (!axyon.COMMANDS.some(c => c.name === 'appearance')) {
     cmd('appearance', 'cards', '{p}appearance', 'Display your currently selected cosmetic appearance.', async (s, m, ctx) => invokeLocal('skin', s, m, ctx, ['current'], {}))
   }
+
+  cmd('arena', 'social', '{p}arena [matchup|status|end|leaderboard|history]', 'Host Daily Arena polls, inspect results and view the group voting leaderboard.', async (s, m, ctx, args) => {
+    if (!String(ctx.jid).endsWith('@g.us')) return axyon.send(s, ctx.jid, m, 'Daily Arena is available inside registered WhatsApp groups.')
+    const sub = String(args[0] || '').toLowerCase()
+    const current = await dailyArena.activePoll(ctx.jid)
+    if (sub === 'leaderboard' || sub === 'top') {
+      const rows = await dailyArena.leaderboard(ctx.jid, 10)
+      if (!rows.length) return axyon.send(s, ctx.jid, m, '🏆 *DAILY ARENA LEADERBOARD*\n\nNo votes recorded yet.')
+      const lines = rows.map((r, i) => `${i + 1}. @${String(r.voter_jid).split('@')[0].split(':')[0]} — *${r.votes_count}* poll participations`)
+      return s.sendMessage(ctx.jid, { text: `🏆 *DAILY ARENA LEADERBOARD*\n\n${lines.join('\n')}`, mentions: rows.map(r => r.voter_jid) }, { quoted: m })
+    }
+    if (sub === 'history') {
+      const rows = await dailyArena.history(ctx.jid, 8)
+      return axyon.send(s, ctx.jid, m, rows.length ? `📚 *ARENA HISTORY*\n\n${rows.map((r, i) => `${i + 1}. ${r.question} — ${String(r.status).toUpperCase()}`).join('\n')}` : 'No Daily Arena debates have been held here yet.')
+    }
+    if (sub === 'status') {
+      if (!current) return axyon.send(s, ctx.jid, m, 'There is no active Daily Arena poll in this group.')
+      return axyon.send(s, ctx.jid, m, `⚔️ *ACTIVE ARENA POLL*\n\n${current.question}\nOptions: ${(current.options || []).join(' / ')}\nCloses: ${new Date(current.closes_at).toLocaleString('en-NG', { timeZone: 'Africa/Lagos' })}`)
+    }
+    if (sub === 'end') {
+      if (!ctx.auth.axyon) {
+        const meta = await s.groupMetadata(ctx.jid).catch(() => null)
+        const sender = String(m.key.participant || ctx.userId)
+        const member = (meta?.participants || []).find(p => [p.id, p.lid].filter(Boolean).map(String).includes(sender))
+        if (!member?.admin) return axyon.send(s, ctx.jid, m, 'Only an AXYON owner or group admin can end an Arena poll.')
+      }
+      if (!current) return axyon.send(s, ctx.jid, m, 'There is no active poll to end.')
+      const result = await dailyArena.closePoll(s, current.id, ai, { force: true, aiEnabled: ctx.settings.arenaAiVerdict !== false })
+      return result ? undefined : axyon.send(s, ctx.jid, m, 'The poll could not be closed.')
+    }
+    if (current) return axyon.send(s, ctx.jid, m, `An Arena poll is already active: *${current.question}*. Use *${ctx.prefix}arena status* or wait for its result.`)
+    let question; let options
+    if (!args.length) {
+      const debate = dailyArena.randomDebate()
+      question = `⚔️ DAILY ARENA: ${debate[0]}?`; options = [debate[1], debate[2]]
+    } else {
+      const custom = dailyArena.optionsFromQuestion(args.join(' '))
+      if (!custom) return axyon.send(s, ctx.jid, m, `Usage: *${ctx.prefix}arena [Character A vs Character B]*\nExample: *${ctx.prefix}arena Gojo vs Goku*`)
+      question = custom.question; options = custom.options
+    }
+    if (!ctx.auth.axyon) {
+      const meta = await s.groupMetadata(ctx.jid).catch(() => null)
+      const sender = String(m.key.participant || ctx.userId)
+      const member = (meta?.participants || []).find(p => [p.id, p.lid].filter(Boolean).map(String).includes(sender))
+      if (!member?.admin) return axyon.send(s, ctx.jid, m, 'Only an AXYON owner or group admin can start a manual Arena poll.')
+    }
+    const created = await dailyArena.createPoll(s, { jid: ctx.jid, question, options, durationMinutes: ctx.settings.arenaDurationMinutes || 360, pin: ctx.settings.arenaAutoPin !== false })
+    return axyon.send(s, ctx.jid, m, `⚔️ *ARENA POLL CREATED*\n\n${question}\nVoting closes: ${created.closesAt.toLocaleString('en-NG', { timeZone: 'Africa/Lagos' })}\n${created.pinned ? '📌 Poll pinned.' : 'Poll sent; automatic pinning was unavailable.'}`)
+  })
 
   cmd('skin', 'cards', '{p}skin <list|current|equip|unequip|inventory|view>', 'Equip and inspect unlocked cosmetic skins.', async (s, m, ctx, args) => {
     const sub = String(args[0] || 'list').toLowerCase()

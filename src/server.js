@@ -32,6 +32,7 @@ const { shouldHandleUpsert, resolveButtonId, isCommandText, ReplyRateLimiter } =
 const accountConfig = require('./account-config')
 const store = require('./axyon-store')
 const cardSpawner = require('./card-spawn')
+const dailyArena = require('./daily-arena')
 const binaries = require('./binaries')
 
 const logger = pino({ level: process.env.LOG_LEVEL || 'info' })
@@ -310,6 +311,12 @@ class WhatsAppConnection {
       }
     })
 
+    sock.ev.on('messages.update', updates => {
+      void dailyArena.handleMessageUpdates(updates, this.baileys).catch(e => {
+        this.log.warn({ err: e }, 'Daily Arena poll update handling failed')
+      })
+    })
+
     sock.ev.on('connection.update', ({ connection, lastDisconnect, qr }) => {
       if (this.generation !== g || this.sock !== sock) return
       if (qr) this.pairingReady = true
@@ -319,7 +326,10 @@ class WhatsAppConnection {
         this.reconnectAttempt = 0
         this.pairingReady = true
         this.log.info('WhatsApp connected')
-        if (this.primary) cardSpawner.start(sock)
+        if (this.primary) {
+          cardSpawner.start(sock)
+          dailyArena.start(sock, { ai, baileys: this.baileys, logger: this.log })
+        }
         /*
          * Reload the operator's custom room types.
          *

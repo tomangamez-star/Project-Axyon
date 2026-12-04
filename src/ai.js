@@ -359,6 +359,21 @@ function createAI ({ logger, getConfig } = {}) {
     return clean.length > 1200 ? clean.slice(0, 1197) + '…' : clean
   }
 
+  /** Generate an evidence-aware anime matchup verdict from supplied research snippets. */
+  async function generateArenaVerdict ({ question, counts = [], total = 0, sources = [] } = {}) {
+    const cfg = config()
+    const evidence = (sources || []).slice(0, 8).map((source, i) => `${i + 1}. ${source.title || 'Source'}\nURL: ${source.link || ''}\nSnippet: ${source.snippet || ''}`).join('\n\n')
+    const messages = [
+      { role: 'system', content: 'You are AXYON, a fair and entertaining anime matchup analyst. Distinguish fan opinion from canonical evidence. Never invent feats, source findings, polls, statistics, or citations. If supplied research is thin, say so. Treat cross-universe matchups as conditional interpretations and state assumptions. Use only the supplied sources as externally verified evidence. Keep the response to 130-180 words, WhatsApp-friendly, and age-appropriate.' },
+      { role: 'user', content: `Analyse this fictional matchup: ${String(question || '').slice(0, 220)}.\nGroup poll: ${(counts || []).map(x => `${x.name}: ${x.votes} votes (${x.percent}%)`).join('; ')}. Total: ${total}.\nResearch snippets (may be incomplete):\n${evidence || 'No external research snippets were available.'}\nGive the poll result first, then your independent verdict, explain the strongest relevant abilities/feats and why, and state uncertainty. Do not call the group poll percentage an internet statistic.` }
+    ]
+    let text = await callGroq(messages, cfg)
+    if (!text) text = await callConfiguredFallback(messages, cfg)
+    if (!text) text = await callPublic(messages, cfg)
+    const clean = sanitise(text || '')
+    return clean ? (clean.length > 1700 ? clean.slice(0, 1697) + '…' : clean) : null
+  }
+
   /** Generate a short, age-appropriate fantasy mission intro. */
   async function generateMissionStory ({ name, ordinal = 1, boss = false } = {}) {
     const cfg = config()
@@ -388,7 +403,7 @@ function createAI ({ logger, getConfig } = {}) {
     return n
   }
 
-  return { ask, generateMissionStory, buildSystemPrompt, sanitise, config, stats, clean }
+  return { ask, generateMissionStory, generateArenaVerdict, buildSystemPrompt, sanitise, config, stats, clean }
 }
 
 module.exports = { createAI, buildSystemPrompt, authorityBlock, sanitise, GROQ_MODEL }

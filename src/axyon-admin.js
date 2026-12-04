@@ -214,6 +214,26 @@ function createAxyonAdmin ({ logger }) {
           if (selected.some(jid => !allowed.has(jid))) return { ok: false, message: 'Select only active registered groups.' }
           patch.autoCardSpawnGroups = selected
         }
+        if (input.autoArenaGroups !== undefined) {
+          if (!Array.isArray(input.autoArenaGroups)) return { ok: false, message: 'Daily Arena groups must be a list.' }
+          const registered = await store.groups()
+          const allowed = new Set(registered.filter(g => g.enabled && String(g.group_jid || '').endsWith('@g.us')).map(g => String(g.group_jid)))
+          const selected = [...new Set(input.autoArenaGroups.map(String))]
+          if (selected.some(jid => !allowed.has(jid))) return { ok: false, message: 'Select only active registered groups for Daily Arena.' }
+          patch.autoArenaGroups = selected
+        }
+        if (input.arenaDailyTime !== undefined) {
+          const time = String(input.arenaDailyTime).trim()
+          if (!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(time)) return { ok: false, message: 'Daily Arena time must use HH:MM (Africa/Lagos time).' }
+          patch.arenaDailyTime = time
+        }
+        if (input.arenaDurationMinutes !== undefined) {
+          const n = num(input.arenaDurationMinutes)
+          if (n === null || n < 5 || n > 1440) return { ok: false, message: 'Poll duration must be between 5 and 1440 minutes.' }
+          patch.arenaDurationMinutes = n
+        }
+        if (input.arenaAutoPin !== undefined) patch.arenaAutoPin = !!input.arenaAutoPin
+        if (input.arenaAiVerdict !== undefined) patch.arenaAiVerdict = !!input.arenaAiVerdict
 
         /*
          * CREATORS
