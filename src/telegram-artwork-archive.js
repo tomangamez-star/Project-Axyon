@@ -146,6 +146,8 @@ async function reserveRandomArtwork () {
       sourceArtist: '',
       series: row.series || '',
       archiveName: row.name || '',
+      archiveFileId: row.telegram_file_id || '',
+      archiveChatId: row.archive_chat_id || cfg.chatId,
       archiveTier: Number(row.tier || 0),
       archiveReservation: reservation
     }

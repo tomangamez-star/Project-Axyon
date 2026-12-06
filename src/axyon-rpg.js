@@ -790,8 +790,8 @@ function createAxyon ({ economy, logger, sendButtons } = {}) {
     const page = Math.max(1, Math.min(pages, Number(requestedPage) || 1))
     const visibleRows = rows.slice((page - 1) * pageSize, page * pageSize)
 
-    // Native WhatsApp carousel: one visual card per collection entry. Keep the
-    // old text archive as a graceful fallback if the current client rejects it.
+    // Native WhatsApp carousel: one visual card per collection entry. Always
+    // follow with the text archive because some clients silently ignore relays.
     if (rows.length > 1 && typeof sock.__axyonRelayInteractive === 'function') {
       try {
         const b = sock.__axyonBaileys
@@ -871,7 +871,9 @@ function createAxyon ({ economy, logger, sendButtons } = {}) {
           })
           if (!generated?.message || !generated?.key?.id) throw new Error('Baileys did not generate a carousel message.')
           await sock.__axyonRelayInteractive(ctx.jid, generated.message, { messageId: generated.key.id })
-          return true
+          // Keep the text archive as a guaranteed readable fallback. Some
+          // WhatsApp clients accept the relay without rendering the carousel.
+          console.info(`[AXYON cards] Carousel relay completed for ${ctx.jid} (${cards.length} cards, page ${page}/${pages}).`)
         }
       } catch (error) {
         console.warn('[AXYON cards] Native carousel unavailable; using archive fallback:', error?.message || error)

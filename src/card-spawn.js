@@ -304,16 +304,21 @@ async function createAndBroadcast (sock, options = {}) {
       }
     }
 
-    const character = await fetchCharacter()
-    await updateProgress(`🧬 *AXYON CARD FORGE*\n\nIdentifying *${character.name}* and checking their signature techniques…`)
+    const selectedCharacter = await fetchCharacter()
+    await updateProgress(`🧬 *AXYON CARD FORGE*\n\nSelecting artwork and checking its character identity…`)
     const tier = rollTier()
-    const card = buildCard(character, tier)
-    await updateProgress(`⚔️ *AXYON CARD FORGE*\n\nMatching *${character.name}* with their canonical weapon and abilities…`)
-    const art = await artwork.resolveArtwork({ name: character.name, kind: 'character', fallbackUrl: character.imageUrl, series: character.series || 'Anime', searchTerm: character.searchTerm })
+    const art = await artwork.resolveArtwork({ name: selectedCharacter.name, kind: 'character', fallbackUrl: selectedCharacter.imageUrl, series: selectedCharacter.series || 'Anime', searchTerm: selectedCharacter.searchTerm })
     artworkReservation = art.archiveReservation || null
+    // Telegram archive rows are the source of truth for identity. Never pair a
+    // random archive image with the unrelated character selected above.
+    const archiveName = String(art.archiveName || '').trim()
+    const character = archiveName
+      ? { ...selectedCharacter, id: `catalog-${archiveName.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`, name: archiveName, series: art.series || 'Telegram Archive' }
+      : selectedCharacter
+    const card = buildCard(character, tier)
     card.series = art.series || character.series || 'Anime'
     const sourceBuffer = art.buffer
-    await updateProgress(`🖼️ *AXYON CARD FORGE*\n\nArtwork found for *${character.name}*. Calculating card stats and damage…`)
+    await updateProgress(`🖼️ *AXYON CARD FORGE*\n\nArtwork matched to *${character.name}* from *${card.series}*. Calculating card stats and damage…`)
     const renderer = renderers[0]
     await updateProgress(`🛠️ *AXYON CARD FORGE*\n\nRendering the artwork and finalising the free claim card…`)
     if (!renderer.render.available()) throw new Error(`The ${renderer.key} renderer is unavailable. Install sharp and redeploy.`)
