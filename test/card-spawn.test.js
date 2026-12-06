@@ -136,6 +136,16 @@ test('automatic card spawn edits one progress message through the forge stages',
   const source = fs.readFileSync(require.resolve('../src/card-spawn'), 'utf8')
   assert.match(source, /const progressMessages = new Map\(\)/)
   assert.match(source, /\{ text, edit: key \}/)
-  for (const stage of ['Identifying', 'canonical weapon and abilities', 'Artwork found', 'Rendering the artwork']) assert.ok(source.includes(stage))
+  for (const stage of ['Selecting artwork', 'checking its character identity', 'Artwork matched to', 'Rendering the artwork']) assert.ok(source.includes(stage))
   assert.match(source, /Claim: \*FREE\*/)
+})
+
+
+test('Telegram archive artwork identity overrides the independently selected catalog character', () => {
+  const fs = require('node:fs')
+  const source = fs.readFileSync(require.resolve('../src/card-spawn'), 'utf8')
+  assert.match(source, /const archiveName = String\(art\.archiveName \|\| ''\)\.trim\(\)/)
+  assert.match(source, /name: archiveName/)
+  assert.match(source, /series: art\.series \|\| 'Telegram Archive'/)
+  assert.match(source, /const card = buildCard\(character, tier\)/)
 })

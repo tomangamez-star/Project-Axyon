@@ -13,4 +13,6 @@ test('card archive builds a real WhatsApp carousel in the required view-once env
   assert.match(source, /__axyonRelayInteractive/)
   assert.match(source, /ax_card_detail_/)
   assert.doesNotMatch(source, /carouselCardType/)
+  assert.match(source, /Carousel relay completed/ )
+  assert.match(source, /Keep the text archive as a guaranteed readable fallback/ )
 })
