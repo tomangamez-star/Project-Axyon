@@ -283,9 +283,18 @@ class WhatsAppConnection {
       logger: this.log.child({ module: 'baileys' })
     })
     this.sock = sock
+    // Expose the exact loaded Baileys namespace to feature modules that build raw protocol messages.
+    sock.__axyonBaileys = b
 
     const rawSend = sock.sendMessage.bind(sock)
     this.outputGuard.setRawSend(rawSend)
+    const rawRelayMessage = sock.relayMessage.bind(sock)
+    sock.__axyonRelayInteractive = async (jid, message, options = {}) => {
+      const result = await this.outputGuard.run(jid, () => rawRelayMessage(jid, message, options))
+      const sentId = options.messageId
+      if (sentId) { this.ownMessageIds.add(String(sentId)); if (this.ownMessageIds.size > 4000) this.ownMessageIds.delete(this.ownMessageIds.values().next().value) }
+      return result
+    }
     sock.sendMessage = async (jid, content, opts) => {
       const sent = await this.outputGuard.run(jid, () => rawSend(jid, content, opts))
       const sentId = sent?.key?.id
@@ -301,6 +310,11 @@ class WhatsAppConnection {
 
     sock.ev.on('messages.upsert', ({ messages, type }) => {
       if (!['notify', 'append'].includes(type)) return
+      // Baileys 7.0.1 currently leaves inbound poll-vote decryption disabled in its
+      // internal process-message handler. Decrypt raw pollUpdateMessage events here.
+      void dailyArena.handleIncomingMessages(messages, this.baileys, sock.user, this.log).catch(e => {
+        this.log.warn({ err: e }, 'Daily Arena inbound poll vote processing failed')
+      })
       for (const m of messages) {
         void this.handleMessage(sock, m, type).catch(async e => {
           this.log.error({ err: e, jid: m?.key?.remoteJid }, 'WhatsApp command failed')

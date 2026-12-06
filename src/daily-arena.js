@@ -2,6 +2,7 @@
 
 /* Daily Arena: persisted WhatsApp native polls, group scheduling and vote standings. */
 const { database } = require('./auth-store')
+const { createHash } = require('crypto')
 
 const DEBATES = [
   ['Satoru Gojo vs Son Goku', 'Gojo', 'Goku'],
@@ -92,6 +93,30 @@ async function getPollByMessage (messageId) {
   const r = await pool().query("SELECT * FROM axyon_arena_polls WHERE message_id=$1 AND status='open' ORDER BY created_at DESC LIMIT 1", [String(messageId)])
   return r.rows[0] || null
 }
+
+function byteReplacer (_key, value) {
+  if (Buffer.isBuffer(value) || value instanceof Uint8Array) return { __axyonBytes: Buffer.from(value).toString('base64') }
+  return value
+}
+function reviveBytes (value) {
+  if (!value || typeof value !== 'object') return value
+  if (typeof value.__axyonBytes === 'string') return Buffer.from(value.__axyonBytes, 'base64')
+  if (value.type === 'Buffer' && Array.isArray(value.data)) return Buffer.from(value.data)
+  if (!Array.isArray(value)) {
+    const keys = Object.keys(value)
+    if (keys.length && keys.every(k => /^\d+$/.test(k))) {
+      const nums = keys.sort((a,b) => Number(a)-Number(b)).map(k => value[k])
+      if (nums.every(n => Number.isInteger(n) && n >= 0 && n <= 255)) return Buffer.from(nums)
+    }
+    for (const key of keys) value[key] = reviveBytes(value[key])
+    return value
+  }
+  return value.map(reviveBytes)
+}
+function normalJid (value, baileys) {
+  if (!value || typeof value !== 'string') return ''
+  try { return baileys?.jidNormalizedUser ? baileys.jidNormalizedUser(value) : value.replace(/:\d+(?=@)/, '') } catch { return value.replace(/:\d+(?=@)/, '') }
+}
 async function createPoll (sock, { jid, question, options, durationMinutes = 360, automatic = false, localDate = null, pin = true }) {
   await ensureSchema()
   if (!String(jid).endsWith('@g.us')) throw new Error('Daily Arena polls can only be sent to WhatsApp groups.')
@@ -101,7 +126,7 @@ async function createPoll (sock, { jid, question, options, durationMinutes = 360
   if (!sent?.key?.id) throw new Error('WhatsApp did not return a poll message ID.')
   const message = sent.message || null
   await pool().query(`INSERT INTO axyon_arena_polls(id,group_jid,message_id,question,options,message,is_automatic,local_date,closes_at)
-    VALUES($1,$2,$3,$4,$5::jsonb,$6::jsonb,$7,$8,$9)`, [id, jid, sent.key.id, question, JSON.stringify(options), message ? JSON.stringify(message) : null, !!automatic, localDate, closesAt.toISOString()])
+    VALUES($1,$2,$3,$4,$5::jsonb,$6::jsonb,$7,$8,$9)`, [id, jid, sent.key.id, question, JSON.stringify(options), message ? JSON.stringify(message, byteReplacer) : null, !!automatic, localDate, closesAt.toISOString()])
   if (message) livePollMessages.set(String(sent.key.id), message)
   let pinned = false
   if (pin) {
@@ -116,7 +141,8 @@ async function createPoll (sock, { jid, question, options, durationMinutes = 360
 async function updateVotes (messageId, pollUpdates, baileys) {
   const poll = await getPollByMessage(messageId)
   if (!poll || poll.status !== 'open' || new Date(poll.closes_at).getTime() <= Date.now()) return false
-  const creation = livePollMessages.get(String(messageId)) || (poll.message && baileys?.proto?.Message?.fromObject ? baileys.proto.Message.fromObject(poll.message) : poll.message)
+  const savedMessage = poll.message && typeof poll.message === 'string' ? JSON.parse(poll.message) : poll.message
+  const creation = livePollMessages.get(String(messageId)) || (savedMessage && baileys?.proto?.Message?.fromObject ? baileys.proto.Message.fromObject(reviveBytes(savedMessage)) : reviveBytes(savedMessage))
   const aggregateFn = baileys?.getAggregateVotesInPollMessage
   if (!creation || typeof aggregateFn !== 'function') return false
   let aggregate
@@ -247,6 +273,111 @@ function start (sock, { ai, baileys, logger } = {}) {
   return scheduler
 }
 
+function optionIndexForSelection (optionNames, selectedHashValue) {
+  const selectedHash = Buffer.from(selectedHashValue)
+  return (Array.isArray(optionNames) ? optionNames : []).findIndex(name =>
+    createHash('sha256').update(Buffer.from(String(name))).digest().equals(selectedHash)
+  )
+}
+
+async function removeDecryptedVote (poll, voterJid) {
+  if (!poll || !voterJid) return false
+  const client = await pool().connect()
+  try {
+    await client.query('BEGIN')
+    const removed = await client.query('DELETE FROM axyon_arena_votes WHERE poll_id=$1 AND voter_jid=$2 RETURNING poll_id', [poll.id, voterJid])
+    if (removed.rowCount) {
+      await client.query(`UPDATE axyon_arena_participants SET votes_count=GREATEST(votes_count-1,0),last_vote_at=NOW()
+        WHERE group_jid=$1 AND voter_jid=$2`, [poll.group_jid, voterJid])
+      await client.query('DELETE FROM axyon_arena_participants WHERE group_jid=$1 AND voter_jid=$2 AND votes_count<=0', [poll.group_jid, voterJid])
+    }
+    await client.query('COMMIT')
+    return !!removed.rowCount
+  } catch (error) { await client.query('ROLLBACK'); throw error } finally { client.release() }
+}
+
+async function saveDecryptedVote (poll, voterJid, selectedOptions) {
+  if (!poll || !voterJid || !Array.isArray(selectedOptions)) return false
+  if (!selectedOptions.length) return removeDecryptedVote(poll, voterJid)
+  const optionIndex = optionIndexForSelection(poll.options, selectedOptions[0])
+  if (optionIndex < 0) return false
+  const client = await pool().connect()
+  try {
+    await client.query('BEGIN')
+    const saved = await client.query(`INSERT INTO axyon_arena_votes(poll_id,voter_jid,option_index) VALUES($1,$2,$3)
+      ON CONFLICT(poll_id,voter_jid) DO UPDATE SET option_index=EXCLUDED.option_index,updated_at=NOW()
+      RETURNING (xmax = 0) AS first_vote`, [poll.id, voterJid, optionIndex])
+    if (saved.rows[0]?.first_vote) {
+      await client.query(`INSERT INTO axyon_arena_participants(group_jid,voter_jid,votes_count,last_vote_at)
+        VALUES($1,$2,1,NOW()) ON CONFLICT(group_jid,voter_jid) DO UPDATE SET votes_count=axyon_arena_participants.votes_count+1,last_vote_at=NOW()`, [poll.group_jid, voterJid])
+    }
+    await client.query('COMMIT')
+    return true
+  } catch (error) { await client.query('ROLLBACK'); throw error } finally { client.release() }
+}
+
+/**
+ * Baileys 7.0.1 currently receives pollUpdateMessage inside messages.upsert,
+ * but its internal decrypt-and-emit block is commented out. Decrypt here using
+ * the original poll's persisted messageSecret, then save the selected option.
+ */
+async function handleIncomingMessages (messages, baileys, user, logger) {
+  const decrypt = baileys?.decryptPollVote
+  if (typeof decrypt !== 'function') return
+  for (const incoming of messages || []) {
+    const content = baileys?.normalizeMessageContent?.(incoming?.message) || incoming?.message || {}
+    const update = content.pollUpdateMessage
+    const creationKey = update?.pollCreationMessageKey
+    const pollId = creationKey?.id
+    if (!pollId || !update?.vote?.encPayload || !update?.vote?.encIv) continue
+    const poll = await getPollByMessage(pollId).catch(() => null)
+    if (!poll || poll.status !== 'open' || new Date(poll.closes_at).getTime() <= Date.now()) continue
+    let creation
+    try { creation = reviveBytes(poll.message && typeof poll.message === 'string' ? JSON.parse(poll.message) : poll.message) } catch { creation = null }
+    const secret = creation?.messageContextInfo?.messageSecret
+    if (!secret) {
+      logger?.warn?.({ pollId }, 'Daily Arena cannot decrypt vote: stored poll message has no messageSecret')
+      continue
+    }
+    const voterKey = incoming.key || {}
+    const voterCandidates = [...new Set([
+      voterKey.participantAlt, voterKey.participant, voterKey.remoteJidAlt,
+      voterKey.fromMe ? user?.id : null, voterKey.fromMe ? user?.lid : null,
+      voterKey.remoteJid && !String(voterKey.remoteJid).endsWith('@g.us') ? voterKey.remoteJid : null
+    ].map(j => normalJid(j, baileys)).filter(Boolean))]
+    const creatorCandidates = [...new Set([
+      user?.lid, user?.id, creationKey?.participantAlt, creationKey?.participant,
+      creationKey?.remoteJidAlt
+    ].map(j => normalJid(j, baileys)).filter(Boolean))]
+    let decrypted = null
+    let voter = null
+    for (const creator of creatorCandidates) {
+      for (const candidate of voterCandidates) {
+        try {
+          decrypted = decrypt(update.vote, {
+            pollEncKey: Buffer.from(secret),
+            pollCreatorJid: creator,
+            pollMsgId: String(pollId),
+            voterJid: candidate
+          })
+          voter = candidate
+          break
+        } catch {}
+      }
+      if (decrypted) break
+    }
+    if (!decrypted || !Array.isArray(decrypted.selectedOptions) || !voter) {
+      logger?.warn?.({ pollId, creatorCandidates: creatorCandidates.length, voterCandidates: voterCandidates.length }, 'Daily Arena poll vote decryption failed for all JID variants')
+      continue
+    }
+    const ok = await saveDecryptedVote(poll, voter, decrypted.selectedOptions).catch(error => {
+      logger?.warn?.({ err: error, pollId }, 'Daily Arena could not save decrypted vote')
+      return false
+    })
+    if (ok) logger?.debug?.({ pollId, voter, withdrawn: decrypted.selectedOptions.length === 0 }, 'Daily Arena vote recorded')
+  }
+}
+
 async function handleMessageUpdates (updates, baileys) {
   for (const entry of updates || []) {
     const messageId = entry?.key?.id
@@ -270,4 +401,4 @@ async function history (jid, limit = 5) {
   return (await pool().query("SELECT question,status,created_at,result,verdict FROM axyon_arena_polls WHERE group_jid=$1 ORDER BY created_at DESC LIMIT $2", [jid, Math.max(1, Math.min(20, Number(limit) || 5))])).rows
 }
 
-module.exports = { start, createPoll, handleMessageUpdates, closePoll, getPoll, activePoll, leaderboard, history, randomDebate, optionsFromQuestion, ensureSchema, localDateKey, localParts }
+module.exports = { start, createPoll, handleIncomingMessages, handleMessageUpdates, closePoll, getPoll, activePoll, leaderboard, history, randomDebate, optionsFromQuestion, ensureSchema, localDateKey, localParts, reviveBytes, normalJid, optionIndexForSelection }

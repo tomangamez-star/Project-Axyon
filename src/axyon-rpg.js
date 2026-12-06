@@ -789,6 +789,67 @@ function createAxyon ({ economy, logger, sendButtons } = {}) {
     const pages = Math.max(1, Math.ceil(rows.length / pageSize))
     const page = Math.max(1, Math.min(pages, Number(requestedPage) || 1))
     const visibleRows = rows.slice((page - 1) * pageSize, page * pageSize)
+
+    // Native WhatsApp carousel: one visual card per collection entry. Keep the
+    // old text archive as a graceful fallback if the current client rejects it.
+    if (rows.length > 1 && typeof sock.__axyonRelayInteractive === 'function') {
+      try {
+        const b = sock.__axyonBaileys
+        if (!b?.proto?.Message?.InteractiveMessage || !b?.prepareWAMessageMedia || !b?.generateWAMessageFromContent || !sock.waUploadToServer) {
+          throw new Error('Baileys carousel media helpers are unavailable')
+        }
+        const sharp = require('sharp')
+        const xml = value => String(value || '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll("'", '&apos;')
+        const cards = []
+        for (const c of visibleRows) {
+          let image = Buffer.isBuffer(c.image_data) && c.image_data.length ? c.image_data : null
+          if (!image && c.image_url && String(c.image_url).startsWith('https://')) {
+            try {
+              const controller = new AbortController()
+              const timeout = setTimeout(() => controller.abort(), 6000)
+              const response = await fetch(c.image_url, { signal: controller.signal })
+              clearTimeout(timeout)
+              if (response.ok) {
+                const data = Buffer.from(await response.arrayBuffer())
+                if (data.length > 0 && data.length <= 8 * 1024 * 1024) image = data
+              }
+            } catch {}
+          }
+          if (!image) {
+            const title = xml(c.name || `Card #${c.slot}`)
+            const subtitle = xml(`${String(c.series || 'AXYON ARCHIVE').slice(0, 36)} · RATING ${c.rating || 1}/6`)
+            const svg = `<svg width="900" height="1200" xmlns="http://www.w3.org/2000/svg"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#101827"/><stop offset="1" stop-color="#26364f"/></linearGradient></defs><rect width="900" height="1200" fill="url(#g)"/><rect x="34" y="34" width="832" height="1132" rx="32" fill="none" stroke="#9fb5d4" stroke-width="5"/><text x="450" y="500" fill="#dce8fa" font-size="76" font-family="sans-serif" text-anchor="middle">${title}</text><text x="450" y="590" fill="#9fb5d4" font-size="34" font-family="sans-serif" text-anchor="middle">${subtitle}</text><text x="450" y="1080" fill="#9fb5d4" font-size="30" font-family="sans-serif" text-anchor="middle">MONTAI · AXYON CARD ARCHIVE</text></svg>`
+            image = await sharp(Buffer.from(svg)).jpeg({ quality: 86 }).toBuffer()
+          }
+          image = await sharp(image).rotate().resize(1200, 1600, { fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 86 }).toBuffer()
+          const media = await b.prepareWAMessageMedia({ image, mimetype: 'image/jpeg' }, { upload: sock.waUploadToServer, logger: sock.logger })
+          const expired = c.expires_at && new Date(c.expires_at).getTime() <= Date.now()
+          const status = !c.claimed ? 'UNCLAIMED' : expired ? 'EXPIRED' : c.equipped_slot ? `EQUIPPED · SLOT ${c.equipped_slot}` : 'IN COLLECTION'
+          const body = [`#${c.slot} · ${c.name}`, `Series: ${c.series || '—'}`, `Type: ${String(c.card_type || 'character').toUpperCase()} · Rating: ${c.rating || 1}/6`, `Damage: ${c.damage || 0} · Ability: ${c.ability || '—'}`, status].join('\n').slice(0, 900)
+          cards.push({
+            header: { imageMessage: media.imageMessage, hasMediaAttachment: true },
+            body: { text: body },
+            footer: { text: `AXYON CARD #${c.slot}` },
+            nativeFlowMessage: { buttons: [{ name: 'quick_reply', buttonParamsJson: JSON.stringify({ display_text: 'View card', id: `ax_card_detail_${c.slot}` }) }] }
+          })
+        }
+        if (cards.length >= 2) {
+          const interactive = b.proto.Message.InteractiveMessage.fromObject({
+            body: { text: `⌬ CARD ARCHIVE · ${rows.length} owned · ${equippedCount}/2 equipped` },
+            footer: { text: `Swipe to browse · Page ${page}/${pages}` },
+            carouselMessage: { cards, messageVersion: 1, carouselCardType: 1 },
+            contextInfo: {}
+          })
+          const content = b.proto.Message.fromObject({ interactiveMessage: interactive })
+          const generated = b.generateWAMessageFromContent(ctx.jid, content, { userJid: sock.user?.id, quoted: m })
+          await sock.__axyonRelayInteractive(ctx.jid, generated.message, { messageId: generated.key.id })
+          if (pages > 1) await send(sock, ctx.jid, m, `📚 *${rows.length} cards · Page ${page}/${pages}*\nUse *${ctx.prefix}cards ${page < pages ? page + 1 : 1}* for ${page < pages ? 'the next' : 'the first'} page.`)
+          return true
+        }
+      } catch (error) {
+        console.warn('[AXYON cards] Native carousel unavailable; using archive fallback:', error?.message || error)
+      }
+    }
     const lines = [WATERMARK, '', '⌬ *CARD ARCHIVE*', `Owned: *${rows.length}* • Equipped: *${equippedCount}/2* • Page: *${page}/${pages}*`, '']
     if (!rows.length) lines.push('You hold no cards yet.', 'Watch registered groups for six-hour drops, or receive one from AXYON.')
     else {
@@ -805,7 +866,7 @@ function createAxyon ({ economy, logger, sendButtons } = {}) {
         )
       }
     }
-    const pageNav = pages > 1 ? [page > 1 ? `!cards ${page - 1} (previous)` : '', page < pages ? `!cards ${page + 1} (next)` : ''].filter(Boolean).join(' • ') : 'Only one page.'
+    const pageNav = pages > 1 ? [page > 1 ? `${ctx.prefix}cards ${page - 1} (previous)` : '', page < pages ? `${ctx.prefix}cards ${page + 1} (next)` : ''].filter(Boolean).join(' • ') : 'Only one page.'
     lines.push('**CARD CONTROLS**', '!card <number> • !card equip <number> [slot 1|2]', '!card unequip <slot> • !card slots • !card abilities', '!card use <slot> (during battle) • !card inventory [page]', `Pages: *${pageNav}*`)
     await send(sock, ctx.jid, m, lines.join('\n'))
     // Keep the archive lightweight even when ownership is unlimited. Use

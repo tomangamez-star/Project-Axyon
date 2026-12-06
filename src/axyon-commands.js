@@ -4143,6 +4143,7 @@ Start with *${ctx.prefix}guild squad start*.`)
     if (id === 'ax_stages') { await axyon.listStages(sock, m, ctx); return true }
     if (id.startsWith('ax_fight_')) { await axyon.beginBattle(sock, m, ctx, parseNum(id.slice(9))); return true }
     if (id === 'ax_cards') { await axyon.cardPanel(sock, m, ctx); return true }
+    if (id.startsWith('ax_card_detail_')) { const no = parseNum(id.slice(15)); if (no) { await axyon.cardDetail(sock, m, ctx, no); return true } }
     if (id.startsWith('ax_claim_')) { await axyon.claimCard(sock, m, ctx, parseNum(id.slice(9))); return true }
     if (id === 'ax_dungeon') { await BY_NAME.get('dungeon').handler(sock, m, ctx, [], {}); return true }
     if (id === 'ax_dungeon_solo') {
