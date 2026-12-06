@@ -827,23 +827,50 @@ function createAxyon ({ economy, logger, sendButtons } = {}) {
           const status = !c.claimed ? 'UNCLAIMED' : expired ? 'EXPIRED' : c.equipped_slot ? `EQUIPPED · SLOT ${c.equipped_slot}` : 'IN COLLECTION'
           const body = [`#${c.slot} · ${c.name}`, `Series: ${c.series || '—'}`, `Type: ${String(c.card_type || 'character').toUpperCase()} · Rating: ${c.rating || 1}/6`, `Damage: ${c.damage || 0} · Ability: ${c.ability || '—'}`, status].join('\n').slice(0, 900)
           cards.push({
-            header: { imageMessage: media.imageMessage, hasMediaAttachment: true },
-            body: { text: body },
-            footer: { text: `AXYON CARD #${c.slot}` },
-            nativeFlowMessage: { buttons: [{ name: 'quick_reply', buttonParamsJson: JSON.stringify({ display_text: 'View card', id: `ax_card_detail_${c.slot}` }) }] }
+            header: b.proto.Message.InteractiveMessage.Header.fromObject({
+              ...media,
+              title: `AXYON CARD #${c.slot}`,
+              hasMediaAttachment: true
+            }),
+            body: b.proto.Message.InteractiveMessage.Body.fromObject({ text: body }),
+            footer: b.proto.Message.InteractiveMessage.Footer.fromObject({ text: `AXYON CARD #${c.slot}` }),
+            nativeFlowMessage: b.proto.Message.InteractiveMessage.NativeFlowMessage.fromObject({
+              buttons: [{
+                name: 'quick_reply',
+                buttonParamsJson: JSON.stringify({ display_text: 'View card', id: `ax_card_detail_${c.slot}` })
+              }]
+            })
           })
         }
         if (cards.length >= 2) {
           const interactive = b.proto.Message.InteractiveMessage.fromObject({
-            body: { text: `⌬ CARD ARCHIVE · ${rows.length} owned · ${equippedCount}/2 equipped` },
-            footer: { text: `Swipe to browse · Page ${page}/${pages}` },
-            carouselMessage: { cards, messageVersion: 1, carouselCardType: 1 },
-            contextInfo: {}
+            body: b.proto.Message.InteractiveMessage.Body.fromObject({
+              text: `⌬ CARD ARCHIVE · ${rows.length} owned · ${equippedCount}/2 equipped`
+            }),
+            header: b.proto.Message.InteractiveMessage.Header.fromObject({ hasMediaAttachment: false }),
+            footer: b.proto.Message.InteractiveMessage.Footer.fromObject({ text: `Swipe to browse · Page ${page}/${pages}` }),
+            carouselMessage: b.proto.Message.InteractiveMessage.CarouselMessage.fromObject({
+              cards,
+              messageVersion: 1
+            })
           })
-          const content = b.proto.Message.fromObject({ interactiveMessage: interactive })
-          const generated = b.generateWAMessageFromContent(ctx.jid, content, { userJid: sock.user?.id, quoted: m })
+          // WhatsApp expects carousel interactive messages inside a
+          // viewOnceMessage envelope with device metadata. Relaying a bare
+          // interactiveMessage can be accepted by Baileys but ignored by clients.
+          const content = b.proto.Message.fromObject({
+            viewOnceMessage: {
+              message: {
+                messageContextInfo: { deviceListMetadata: {}, deviceListMetadataVersion: 2 },
+                interactiveMessage: interactive
+              }
+            }
+          })
+          const generated = b.generateWAMessageFromContent(ctx.jid, content, {
+            userJid: sock.user?.id,
+            quoted: m
+          })
+          if (!generated?.message || !generated?.key?.id) throw new Error('Baileys did not generate a carousel message.')
           await sock.__axyonRelayInteractive(ctx.jid, generated.message, { messageId: generated.key.id })
-          if (pages > 1) await send(sock, ctx.jid, m, `📚 *${rows.length} cards · Page ${page}/${pages}*\nUse *${ctx.prefix}cards ${page < pages ? page + 1 : 1}* for ${page < pages ? 'the next' : 'the first'} page.`)
           return true
         }
       } catch (error) {

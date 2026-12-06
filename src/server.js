@@ -326,7 +326,7 @@ class WhatsAppConnection {
     })
 
     sock.ev.on('messages.update', updates => {
-      void dailyArena.handleMessageUpdates(updates, this.baileys).catch(e => {
+      void dailyArena.handleMessageUpdates(updates, this.baileys, this.log).catch(e => {
         this.log.warn({ err: e }, 'Daily Arena poll update handling failed')
       })
     })

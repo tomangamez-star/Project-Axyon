@@ -284,6 +284,8 @@ async function safeText (sock, jid, text, quoted) {
 async function createAndBroadcast (sock, options = {}) {
   if (running) return { ok: false, reason: 'A card spawn is already running.' }
   running = true
+  let artworkReservation = null
+  let artworkCommitted = false
   try {
     const groups = await enabledGroups(!!options.auto)
     if (!groups.length) return { ok: false, reason: options.auto ? 'No registered groups are selected for automatic card drops.' : 'No registered, enabled groups are available for card drops.' }
@@ -308,6 +310,7 @@ async function createAndBroadcast (sock, options = {}) {
     const card = buildCard(character, tier)
     await updateProgress(`⚔️ *AXYON CARD FORGE*\n\nMatching *${character.name}* with their canonical weapon and abilities…`)
     const art = await artwork.resolveArtwork({ name: character.name, kind: 'character', fallbackUrl: character.imageUrl, series: character.series || 'Anime', searchTerm: character.searchTerm })
+    artworkReservation = art.archiveReservation || null
     card.series = art.series || character.series || 'Anime'
     const sourceBuffer = art.buffer
     await updateProgress(`🖼️ *AXYON CARD FORGE*\n\nArtwork found for *${character.name}*. Calculating card stats and damage…`)
@@ -345,6 +348,14 @@ async function createAndBroadcast (sock, options = {}) {
       }
     }
     if (!created) throw new Error('Could not reserve a unique claim code.')
+    if (artworkReservation) {
+      // Once the card row exists, keep the artwork reserved even if writing
+      // the optional claim-code annotation to the archive DB fails.
+      artworkCommitted = true
+      await artworkReservation.commit(created.claim_code).catch(error => {
+        console.warn('[AXYON cards] Artwork remains reserved, but its claim-code annotation could not be saved:', error?.message || error)
+      })
+    }
 
     const globalSettings = await store.settings().catch(() => ({ prefix: '!' }))
     const captionFor = (prefix) => [
@@ -388,6 +399,9 @@ async function createAndBroadcast (sock, options = {}) {
     }
     return { ok: false, reason: error.message }
   } finally {
+    if (artworkReservation && !artworkCommitted) {
+      await artworkReservation.release().catch(error => console.warn('[AXYON cards] Could not release unused Telegram artwork reservation:', error?.message || error))
+    }
     running = false
   }
 }

@@ -229,15 +229,13 @@ async function aniListCharacter (name) {
   }
 }
 
-async function resolveArtwork ({ name, kind = 'character', fallbackUrl = '', series = '', searchTerm = '' } = {}) {
-  if (!name) throw new Error('A character or weapon name is required for artwork matching.')
+async function resolveProviderArtwork ({ name, kind = 'character', fallbackUrl = '', series = '', searchTerm = '' } = {}) {
+  // Keep the original SerpApi and provider chain intact as the fallback.
   if (kind === 'character' && (process.env.SERPAPI_API_KEY || process.env.SERPAPI_REQUIRED === 'true')) {
     try {
       const pinterest = await findPinterest(name, searchTerm)
       return { ...pinterest, series }
     } catch (error) {
-      // Keep the existing exact-match providers as a fallback if Pinterest
-      // has no usable portrait or the SerpApi request is temporarily down.
       if (process.env.SERPAPI_REQUIRED === 'true') throw error
     }
   }
@@ -251,4 +249,21 @@ async function resolveArtwork ({ name, kind = 'character', fallbackUrl = '', ser
   throw new Error(`No exact safe Danbooru artwork was found for weapon tag “${name}”. Add a direct HTTPS image URL or use an exact Danbooru tag.`)
 }
 
-module.exports = { API, SERPAPI_ENDPOINT, USER_AGENT, tagSlug, tagAliases, tagMatches, validImageUrl, fetchBuffer, pinterestQuery, selectPinterestPin, searchPinterest, findPinterest, danbooruPosts, findDanbooru, resolveArtwork }
+async function resolveArtwork (options = {}) {
+  const { name, kind = 'character', series = '' } = options
+  if (!name) throw new Error('A character or weapon name is required for artwork matching.')
+  if (kind === 'character') {
+    try {
+      const archive = require('./telegram-artwork-archive')
+      const result = await archive.reserveRandomArtwork()
+      if (result?.buffer) return { ...result, series: result.series || series }
+    } catch (error) {
+      // The archive is an optional primary source; a retrieval failure or an
+      // exhausted archive must not disable the existing SerpApi fallback.
+      console.warn('[AXYON cards] Telegram archive unavailable; falling back to existing artwork providers:', error?.message || error)
+    }
+  }
+  return resolveProviderArtwork(options)
+}
+
+module.exports = { API, SERPAPI_ENDPOINT, USER_AGENT, tagSlug, tagAliases, tagMatches, validImageUrl, fetchBuffer, pinterestQuery, selectPinterestPin, searchPinterest, findPinterest, danbooruPosts, findDanbooru, resolveProviderArtwork, resolveArtwork }
