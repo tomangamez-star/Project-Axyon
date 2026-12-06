@@ -55,3 +55,21 @@ test('Daily Arena maps decrypted SHA-256 option hashes to the original poll opti
   assert.equal(arena.optionIndexForSelection(['Gojo', 'Goku'], selected), 1)
   assert.equal(arena.optionIndexForSelection(['Gojo', 'Goku'], Buffer.from('not-a-hash')), -1)
 })
+
+
+test('Daily Arena tries stored poll creator LID and voter PN/LID forms in order', () => {
+  const baileys = { jidNormalizedUser: jid => jid.replace(/:\d+(?=@)/, '') }
+  const candidates = arena.voteJidCandidates(
+    { key: { participant: '555:4@lid', participantAlt: '2348012345678:2@s.whatsapp.net' } },
+    { id: '2348099999999:1@s.whatsapp.net', lid: '777:8@lid' },
+    { poll_creator_jid: '2348099999999:3@s.whatsapp.net', poll_creator_lid: '777:9@lid' },
+    baileys
+  )
+  assert.deepEqual(candidates.creator, ['777@lid', '2348099999999@s.whatsapp.net'])
+  assert.deepEqual(candidates.voter, ['2348012345678@s.whatsapp.net', '555@lid'])
+})
+
+test('Daily Arena accepts base64 and typed-array poll encryption bytes', () => {
+  assert.deepEqual([...arena.bytes(new Uint8Array([1, 2, 3]))], [1, 2, 3])
+  assert.deepEqual([...arena.bytes(Buffer.from([4, 5, 6]).toString('base64'))], [4, 5, 6])
+})
