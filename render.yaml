@@ -15,8 +15,6 @@ services:
         sync: false
       - key: SERPAPI_API_KEY
         sync: false
-      - key: SERPAPI_REQUIRED
-        value: "true"
       - key: WA_SESSION_ID
         value: architect-primary
       - key: WA_MAX_SESSIONS
