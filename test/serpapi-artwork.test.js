@@ -73,17 +73,40 @@ test('SerpApi Pinterest request sends engine, query and key without exposing it 
 })
 
 
-test('required Pinterest mode reports a missing Render API key clearly', async () => {
+test('missing SerpApi key never blocks the existing exact-match artwork fallback', async () => {
   const previousKey = process.env.SERPAPI_API_KEY
   const previousRequired = process.env.SERPAPI_REQUIRED
+  const previousFetch = global.fetch
   delete process.env.SERPAPI_API_KEY
+  // Older Render configurations may still have this legacy flag set. It must
+  // no longer turn an optional provider into a hard card-generation failure.
   process.env.SERPAPI_REQUIRED = 'true'
+  const image = Buffer.from([0xff, 0xd8, 0xff, 0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08])
+  global.fetch = async (url, options = {}) => {
+    const target = String(url)
+    if (target.startsWith('https://danbooru.donmai.us/posts.json')) {
+      return { ok: true, async json () { return [] } }
+    }
+    if (target === 'https://graphql.anilist.co') {
+      return {
+        ok: true,
+        async json () {
+          return { data: { Character: { name: { full: 'Satoru Gojo' }, image: { large: 'https://cdn.example.com/gojo.jpg' }, media: { nodes: [{ title: { english: 'Jujutsu Kaisen' } }] } } } }
+        }
+      }
+    }
+    if (target === 'https://cdn.example.com/gojo.jpg') {
+      return { ok: true, headers: { get: name => name === 'content-type' ? 'image/jpeg' : String(image.length) }, async arrayBuffer () { return image } }
+    }
+    throw new Error(`Unexpected fetch in artwork fallback test: ${target}`)
+  }
   try {
-    await assert.rejects(
-      artwork.resolveArtwork({ name: 'Satoru Gojo', kind: 'character' }),
-      /SERPAPI_API_KEY is not configured/
-    )
+    const result = await artwork.resolveProviderArtwork({ name: 'Satoru Gojo', kind: 'character' })
+    assert.equal(result.source, 'AniList fallback')
+    assert.equal(result.series, 'Jujutsu Kaisen')
+    assert.deepEqual(result.buffer, image)
   } finally {
+    global.fetch = previousFetch
     if (previousKey === undefined) delete process.env.SERPAPI_API_KEY
     else process.env.SERPAPI_API_KEY = previousKey
     if (previousRequired === undefined) delete process.env.SERPAPI_REQUIRED
