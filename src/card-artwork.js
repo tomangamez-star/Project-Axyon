@@ -230,13 +230,15 @@ async function aniListCharacter (name) {
 }
 
 async function resolveProviderArtwork ({ name, kind = 'character', fallbackUrl = '', series = '', searchTerm = '' } = {}) {
-  // Keep the original SerpApi and provider chain intact as the fallback.
-  if (kind === 'character' && (process.env.SERPAPI_API_KEY || process.env.SERPAPI_REQUIRED === 'true')) {
+  // SerpApi is an optional preferred source, never a hard dependency for card
+  // generation. Missing/expired keys and provider outages must continue through
+  // the existing exact-match providers instead of aborting the whole forge.
+  if (kind === 'character' && String(process.env.SERPAPI_API_KEY || '').trim()) {
     try {
       const pinterest = await findPinterest(name, searchTerm)
       return { ...pinterest, series }
     } catch (error) {
-      if (process.env.SERPAPI_REQUIRED === 'true') throw error
+      console.warn('[AXYON cards] SerpApi artwork lookup failed; trying the existing providers:', error?.message || error)
     }
   }
   const found = await findDanbooru(name, kind)
