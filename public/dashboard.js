@@ -225,23 +225,6 @@ function showApp () {
   document.dispatchEvent(new CustomEvent('architect:login'))
 }
 
-function showCodeStep (phone, message = '') {
-  pendingPhone = phone
-  $('#loginForm').classList.add('hidden')
-  $('#codeForm').classList.remove('hidden')
-  $('#codeSentTo').textContent = `Code sent to ${phone} on WhatsApp.`
-  $('#codeError').textContent = message
-  $('#loginCode').value = ''
-  $('#loginCode').focus()
-}
-
-function showPhoneStep () {
-  $('#codeForm').classList.add('hidden')
-  $('#loginForm').classList.remove('hidden')
-  $('#loginError').textContent = ''
-  $('#loginPhone').focus()
-}
-
 /** Stores the session and enters the app. */
 function enterApp (data) {
   token = data.token || token
@@ -494,42 +477,22 @@ function wireFeedback () {
 
 $('#loginForm').onsubmit = async e => {
   e.preventDefault()
-  const phone = $('#loginPhone').value.replace(/\D/g, '')
+  const password = $('#loginPassword').value
   const btn = $('#loginSendBtn')
   $('#loginError').textContent = ''
-  if (!/^\d{8,15}$/.test(phone)) { $('#loginError').textContent = 'Enter your number in international format, digits only.'; return }
-  try {
-    btn.disabled = true
-    btn.textContent = 'Sending…'
-    const d = await api('login/request', { method: 'POST', body: JSON.stringify({ phone }) })
-    showCodeStep(phone, d.message || '')
-  } catch (err) {
-    $('#loginError').textContent = err.message
-  } finally {
-    btn.disabled = false
-    btn.textContent = 'Send me a code'
-  }
-}
-
-$('#codeForm').onsubmit = async e => {
-  e.preventDefault()
-  const code = $('#loginCode').value.replace(/\D/g, '')
-  const btn = $('#loginVerifyBtn')
-  $('#codeError').textContent = ''
   try {
     btn.disabled = true
     btn.textContent = 'Checking…'
-    const d = await api('login/verify', { method: 'POST', body: JSON.stringify({ phone: pendingPhone, code }) })
+    const d = await api('login/password', { method: 'POST', body: JSON.stringify({ password }) })
+    $('#loginPassword').value = ''
     enterApp(d)
   } catch (err) {
-    $('#codeError').textContent = err.message
+    $('#loginError').textContent = err.message
   } finally {
     btn.disabled = false
     btn.textContent = 'Unlock control'
   }
 }
-
-$('#loginBack').onclick = showPhoneStep
 
 function signOutLocal () {
   token = ''
