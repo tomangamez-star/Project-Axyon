@@ -1,21 +1,12 @@
 'use strict'
 /*
- * DASHBOARD AUTH — WhatsApp-number login, sessions, and the feedback inbox.
+ * DASHBOARD AUTH — dashboard-password login, sessions, and the feedback inbox.
  *
  * WHY THIS EXISTS
  * ---------------
- * The dashboard used to be protected by one shared password in an env var.
- * That is a single secret for everyone, it cannot tell an admin from a
- * moderator, and it cannot be revoked per person. This module replaces it with
- * a login that proves the person controls a WhatsApp number:
- *
- *   1. They type their number on the dashboard.
- *   2. The bot sends a 7- or 8-digit code to that number PRIVATELY.
- *   3. They type the code on the dashboard and get a session.
- *
- * The code is never returned by the API — it only ever leaves the server as a
- * WhatsApp message to the number that asked for it. That is what makes the
- * number itself the credential.
+ * The dashboard password is supplied through the DASHBOARD_PASSWORD secret.
+ * It is verified server-side and successful authentication creates a normal
+ * database-backed admin session. The secret is never sent to the browser.
  *
  * SESSIONS SURVIVE APP SWITCHING
  * ------------------------------
@@ -195,6 +186,36 @@ async function verifyCode (phone, code) {
   return { ok: true, token, csrf, role: row.role, phone: p }
 }
 
+
+/**
+ * Verifies the dashboard password secret and creates an admin session.
+ * The secret is read only on the server; it is never sent to the browser.
+ */
+async function loginWithPassword (password) {
+  const configured = String(process.env.DASHBOARD_PASSWORD || '')
+  const supplied = String(password || '')
+  if (!configured) {
+    return { ok: false, message: 'Dashboard login is not configured. Set the DASHBOARD_PASSWORD secret.' }
+  }
+  const a = Buffer.from(supplied)
+  const b = Buffer.from(configured)
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+    return { ok: false, message: 'Incorrect dashboard password.' }
+  }
+
+  await ensureSchema()
+  const token = crypto.randomBytes(32).toString('base64url')
+  const csrf = crypto.randomBytes(24).toString('base64url')
+  const phone = 'dashboard-password'
+  const role = 'admin'
+  await db().query(
+    `INSERT INTO axyon_dash_sessions(token_hash,phone,role,csrf,expires_at)
+     VALUES($1,$2,$3,$4,NOW()+($5::bigint * INTERVAL '1 millisecond'))`,
+    [hashToken(token), phone, role, csrf, SESSION_TTL_MS]
+  )
+  return { ok: true, token, csrf, role, phone }
+}
+
 /* --------------------------------------------------------------- sessions */
 
 /** Resolves a session token to `{ phone, role, csrf }`, or null. */
@@ -281,6 +302,7 @@ module.exports = {
   roleFor,
   issueCode,
   verifyCode,
+  loginWithPassword,
   session,
   endSession,
   prune,

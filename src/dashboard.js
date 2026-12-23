@@ -4,16 +4,12 @@
  *
  * AUTHENTICATION
  * --------------
- * There is no shared password any more. A person signs in with the WhatsApp
- * number the bot already knows them by:
+ * Dashboard access uses the DASHBOARD_PASSWORD environment secret:
  *
- *   POST /dashboard/api/login/request  { phone }
- *        -> the bot sends a 7- or 8-digit code to that number, privately
- *   POST /dashboard/api/login/verify   { phone, code }
- *        -> a session token, a role, and the permissions that role holds
+ *   POST /dashboard/api/login/password { password }
+ *        -> a server-created admin session and its permissions
  *
- * The code is NEVER in the HTTP response. It only ever leaves the server as a
- * WhatsApp message, which is what makes control of the number the credential.
+ * The password is checked server-side and is never returned to the browser.
  *
  * The session token is returned in the body AND set as a cookie. The client
  * keeps it in localStorage too, so switching apps on a phone (which suspends
@@ -283,38 +279,6 @@ function createDashboard ({ sessions, database, lease, logger }) {
     } catch (e) { logger.warn({ err: e }, 'Architect dashboard stats failed'); return { database: false, registeredUsers: 0 } }
   }
 
-  /**
-   * Sends a login code to a number over WhatsApp.
-   *
-   * It goes through the connected account's own socket, so the message arrives
-   * from the bot the person already talks to — not from a random number. If no
-   * account is connected the login cannot proceed, and that is reported
-   * honestly rather than pretending a code was sent.
-   */
-  async function sendCode (phone, code) {
-    const conn = sessions.list().find(c => c.state === 'connected')
-    const live = conn ? sessions.get(conn.sessionId) : null
-    if (!live?.sock) return { ok: false, message: 'No WhatsApp account is connected, so the code cannot be sent. Ask an admin to reconnect the bot.' }
-    const jid = `${phone}@s.whatsapp.net`
-    const text = [
-      '⌘ *AXYON CORE*',
-      '',
-      '🔐 *DASHBOARD LOGIN*',
-      '',
-      `Your code is ${code}`,
-      '',
-      'It expires in 10 minutes and works once.',
-      'If you did not ask for this, ignore it — nobody can sign in without this code.'
-    ].join('\n')
-    try {
-      await live.sock.sendMessage(jid, { text })
-      return { ok: true }
-    } catch (e) {
-      logger.warn({ err: e?.message }, 'login code send failed')
-      return { ok: false, message: 'The code could not be delivered. Check that the number has WhatsApp and try again.' }
-    }
-  }
-
   async function ensureCardStudioSchema () {
     const d = database()
     if (!d) throw Object.assign(Error('DATABASE_URL is required'), { status: 503 })
@@ -406,14 +370,14 @@ function createDashboard ({ sessions, database, lease, logger }) {
           ok: true,
           authenticated: true,
           role: s.role,
-          phone: maskPhone(s.phone),
+          phone: s.phone === 'dashboard-password' ? 'Dashboard password' : maskPhone(s.phone),
           csrf: s.csrf,
           permissions: access.permissionsOf(s.role)
         })
         return true
       }
 
-      if (req.method === 'POST' && url.pathname === '/dashboard/api/login/request') {
+      if (req.method === 'POST' && url.pathname === '/dashboard/api/login/password') {
         pruneFailures()
         const ip = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || 'unknown').split(',')[0].trim()
         const f = failures.get(ip) || { count: 0, startedAt: Date.now() }
@@ -422,31 +386,21 @@ function createDashboard ({ sessions, database, lease, logger }) {
           return true
         }
         const input = await body(req)
-        const issued = await dashAuth.issueCode(input.phone)
-        if (!issued.ok) {
-          f.count++; failures.set(ip, f)
-          json(res, 400, { ok: false, error: issued.message, retryAfterMs: issued.retryAfterMs || 0 })
+        const r = await dashAuth.loginWithPassword(input.password)
+        if (!r.ok) {
+          f.count++
+          failures.set(ip, f)
+          json(res, 401, { ok: false, error: r.message })
           return true
         }
-        const sent = await sendCode(issued.phone, issued.code)
-        if (!sent.ok) { json(res, 503, { ok: false, error: sent.message }); return true }
         failures.delete(ip)
-        /* The code is deliberately absent from this response. */
-        json(res, 200, { ok: true, message: `A code was sent to ${maskPhone(issued.phone)} on WhatsApp.` })
-        return true
-      }
-
-      if (req.method === 'POST' && url.pathname === '/dashboard/api/login/verify') {
-        const input = await body(req)
-        const r = await dashAuth.verifyCode(input.phone, input.code)
-        if (!r.ok) { json(res, 401, { ok: false, error: r.message }); return true }
         const maxAge = Math.floor(hours * 3600)
         json(res, 200, {
           ok: true,
           token: r.token,
           csrf: r.csrf,
           role: r.role,
-          phone: maskPhone(r.phone),
+          phone: 'Dashboard password',
           permissions: access.permissionsOf(r.role)
         }, {
           'set-cookie': `architect_session=${r.token}; Path=/dashboard; HttpOnly; Secure; SameSite=Lax; Max-Age=${maxAge}`
